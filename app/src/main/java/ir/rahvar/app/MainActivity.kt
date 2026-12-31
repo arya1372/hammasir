@@ -24,7 +24,7 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { RahvarApp() } }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001); setContent { RahvarApp() } }
 }
 
 data class Person(val name:String, val phone:String, val address:String, val note:String="")
@@ -39,6 +39,10 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
     var drivers by remember { mutableStateOf(loadPeople(prefs,"drivers")) }
     var passengers by remember { mutableStateOf(loadPeople(prefs,"passengers")) }
     var entries by remember { mutableStateOf(loadEntries(prefs)) }
+    var dayPlans by remember { mutableStateOf(loadDayPlans(prefs)) }
+    var returnAssignments by remember { mutableStateOf(loadReturnAssignments(prefs)) }
+    var reminders by remember { mutableStateOf(loadReminders(prefs)) }
+    var lunchRecords by remember { mutableStateOf(loadLunchRecords(prefs)) }
     var manualFree by remember { mutableStateOf(loadFreeDrivers(prefs)) }
     var dialog by remember { mutableStateOf("") }
     var editPerson by remember { mutableStateOf<Person?>(null) }
@@ -52,7 +56,7 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
     fun saveEntries() { val a=JSONArray(); entries.forEach { e->a.put(JSONObject().put("kind",e.kind).put("person",e.person).put("vehicle",e.vehicle).put("detail",e.detail).put("time",e.time).put("date",e.date).put("km",e.km)) }; prefs.edit().putString("entries",a.toString()).apply() }
     MaterialTheme(colorScheme=lightColorScheme(primary=androidx.compose.ui.graphics.Color(0xFF175B50))) {
         Scaffold(topBar={ TopAppBar(title={Text("هم‌مسیر",fontWeight=FontWeight.Bold)}, actions={Text(today,Modifier.padding(end=12.dp))}) },
-            bottomBar={ NavigationBar { listOf("خانه","رهسپار","خودروها","اطلاعات راننده","اطلاعات مسافر","ثبت روزانه","گزارش‌ها").forEach { label-> NavigationBarItem(selected=tab==label,onClick={tab=label},icon={},label={Text(label, maxLines=1)}) } } }) { pad ->
+            bottomBar={ Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=4.dp, vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) { listOf("خانه","رهسپار","چیدمان رفت","چیدمان برگشت","یادآوری","ناهار","خودروها","اطلاعات راننده","اطلاعات مسافر","ثبت روزانه","گزارش‌ها").forEach { label-> TextButton(onClick={tab=label}) { Text(label, color=if(tab==label) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines=1) } } } }) { pad ->
             Column(Modifier.padding(pad).fillMaxSize().padding(14.dp)) {
                 when(tab) {
                     "خانه" -> {
@@ -62,6 +66,10 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
                         Spacer(Modifier.height(12.dp)); Text("ثبت‌های امروز: ${entries.count{it.date==today}}")
                         Text("اطلاعات تماس و آدرس در بخش‌های جداگانه اطلاعات راننده و اطلاعات مسافر نگهداری می‌شود.",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodyMedium)
                     }
+                    "چیدمان رفت" -> MorningLayoutScreen(today, drivers, passengers, dayPlans) { dayPlans=it; saveDayPlans(prefs,it) }
+                    "چیدمان برگشت" -> ReturnLayoutScreen(today, dayPlans, returnAssignments) { returnAssignments=it; saveReturnAssignments(prefs,it) }
+                    "یادآوری" -> RemindersScreen(reminders, { reminders=it; saveReminders(prefs,it) }, ctx)
+                    "ناهار" -> LunchScreen(today, drivers, lunchRecords) { lunchRecords=it; saveLunchRecords(prefs,it) }
                     "رهسپار" -> {
                         Text("رهسپار",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                         Text("وضعیت امروز راننده‌ها • $today",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(bottom=10.dp))
@@ -78,7 +86,7 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
                                 val statusColor=when(status) {
                                     "مأموریت" -> androidx.compose.ui.graphics.Color(0xFFB45309)
                                     "رفت‌وبرگشت کرمان" -> androidx.compose.ui.graphics.Color(0xFF2563EB)
-                                    "داخل سایت" -> androidx.compose.ui.graphics.Color(0xFF15803D)
+                                    "داخل سایت" -> androidx.compose.ui.graphics.Color(0xFFEAB308)
                                     else -> androidx.compose.ui.graphics.Color(0xFF64748B)
                                 }
                                 Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=statusColor.copy(alpha=0.07f))) {
@@ -97,8 +105,9 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
                                         } else {
                                             Text("امروز هنوز سرویسی برای این راننده ثبت نشده است.",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(top=6.dp))
                                         }
-                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                                            TextButton(onClick={manualFree=manualFree+d.name;saveFreeDrivers(prefs,manualFree)}) { Text("علامت‌گذاری به‌عنوان آزاد") }
+                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                                            TextButton(onClick={ val t=SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date()); entries=entries+Entry("داخل سایت",d.name,"","ثبت سریع از رهسپار",t,today); manualFree=manualFree-d.name; saveFreeDrivers(prefs,manualFree); saveEntries() }) { Text("▣ ثبت داخل سایت") }
+                                            TextButton(onClick={manualFree=manualFree+d.name;saveFreeDrivers(prefs,manualFree)}) { Text("علامت‌گذاری فعال") }
                                         }
                                     }
                                 }
@@ -114,7 +123,7 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) { Text(if(isDriver) "اطلاعات راننده‌ها" else "اطلاعات مسافرها",style=MaterialTheme.typography.headlineSmall); Button(onClick={editPerson=null;name="";phone="";address="";note="";dialog=key}){Text("افزودن +")} }
                         Text("برای تماس، نام راننده را لمس کن. مشخصات کامل فقط در همین بخش دیده می‌شود.",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=8.dp))
                         LazyColumn { items(list) { p-> Card(Modifier.fillMaxWidth().padding(vertical=4.dp)) { Column(Modifier.padding(12.dp)) {
-                            if(isDriver) TextButton(onClick={ if(p.phone.isNotBlank()) ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(p.phone)}"))) },contentPadding=PaddingValues(0.dp)) { Text(p.name,fontWeight=FontWeight.Bold) } else Text(p.name,fontWeight=FontWeight.Bold)
+                            Row { Text(p.name,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f)); IconButton(onClick={ if(p.phone.isNotBlank()) ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(p.phone)}"))) }) { Text("☎") } }
                             Text("شماره: ${p.phone}"); if(p.address.isNotBlank()) Text("آدرس: ${p.address}"); if(p.note.isNotBlank()) Text("توضیحات: ${p.note}")
                             Row { TextButton(onClick={editPerson=p;name=p.name;phone=p.phone;address=p.address;note=p.note;dialog=key}){Text("ویرایش")}; TextButton(onClick={ if(isDriver) drivers=drivers-p else passengers=passengers-p;savePeople(key,if(isDriver) drivers else passengers) }){Text("حذف")} }
                         } } } }
@@ -129,7 +138,7 @@ data class Entry(val kind:String, val person:String, val vehicle:String, val det
                         if(kind=="مأموریت") OutlinedTextField(kmText,{kmText=it},label={Text("کیلومتر طی‌شده (دستی)")},modifier=Modifier.fillMaxWidth())
                         OutlinedTextField(detail,{detail=it},label={Text("محل مأموریت / مقصد / توضیحات")},modifier=Modifier.fillMaxWidth())
                         OutlinedTextField(time,{time=it},label={Text("ساعت")},modifier=Modifier.fillMaxWidth())
-                        Button(onClick={ val km=kmText.toDoubleOrNull()?:0.0; entries=entries+Entry(kind,person.trim(),vehicle,detail,time,today,km);manualFree=manualFree-person.trim();saveFreeDrivers(prefs,manualFree);saveEntries();person="";vehicle="";detail="";kmText="" },modifier=Modifier.fillMaxWidth().padding(top=8.dp)){Text("ذخیره")}
+                        Button(onClick={ val km=parseLocalizedKm(kmText)?:0.0; entries=entries+Entry(kind,person.trim(),vehicle,detail,time,today,km);manualFree=manualFree-person.trim();saveFreeDrivers(prefs,manualFree);saveEntries();person="";vehicle="";detail="";kmText="" },modifier=Modifier.fillMaxWidth().padding(top=8.dp)){Text("ذخیره")}
                         Text("ثبت‌های امروز",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=12.dp))
                         LazyColumn { items(entries.filter{it.date==today}.reversed()) { e-> ListItem(headlineContent={Text("${e.kind} • ${e.person}")}, supportingContent={Text("${e.detail} | ${e.km} کیلومتر | ${e.time}")}) } }
                     }
@@ -166,4 +175,9 @@ fun loadFreeDrivers(p:android.content.SharedPreferences):Set<String> = try {
 }catch(_:Exception){emptySet()}
 fun saveFreeDrivers(p:android.content.SharedPreferences,names:Set<String>) {
     p.edit().putString("manual_free_drivers",JSONArray(names.toList()).toString()).apply()
+}
+
+fun parseLocalizedKm(value:String):Double? {
+    val normalized=value.trim().map { when(it) { in '۰'..'۹' -> '0'+(it-'۰'); in '٠'..'٩' -> '0'+(it-'٠'); '٫' -> '.'; '٬' -> ','; else -> it } }.joinToString("").replace(",","").replace(" ","")
+    return normalized.toDoubleOrNull()
 }
