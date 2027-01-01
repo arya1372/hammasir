@@ -7,16 +7,20 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.icu.util.PersianCalendar
 import androidx.core.app.NotificationCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -27,61 +31,149 @@ import java.util.Date
 import java.util.Locale
 
 data class DayPlan(val date: String, val driver: String, val passengers: List<String>)
+data class WeeklyPlan(val weekday: Int, val driver: String, val passengers: List<String>)
+
+fun loadWeeklyPlans(p: android.content.SharedPreferences): List<WeeklyPlan> = try {
+    val a = JSONArray(p.getString("weekly_plans", "[]"))
+    (0 until a.length()).mapNotNull { i -> val o=a.optJSONObject(i) ?: return@mapNotNull null; val pa=o.optJSONArray("passengers") ?: JSONArray(); WeeklyPlan(o.optInt("weekday"), o.optString("driver"), (0 until pa.length()).mapNotNull { j -> pa.optString(j).takeIf{it.isNotBlank()} }) }
+} catch (_: Exception) { emptyList() }
+fun saveWeeklyPlans(p: android.content.SharedPreferences, list: List<WeeklyPlan>) {
+    val a=JSONArray(); list.forEach { a.put(JSONObject().put("weekday",it.weekday).put("driver",it.driver).put("passengers",JSONArray(it.passengers))) }
+    p.edit().putString("weekly_plans",a.toString()).apply()
+}
+fun persianWeekdayIndex(jalaliDate: String): Int {
+    val epoch=jalaliDateEpoch(jalaliDate)
+    if(epoch==0L) return -1
+    val day=Calendar.getInstance().apply { timeInMillis=epoch }.get(Calendar.DAY_OF_WEEK)
+    return if(day==Calendar.SATURDAY) 0 else day // Saturday=0, Sunday=1 ... Friday=6
+}
+fun isValidJalaliDate(value: String): Boolean {
+    return try {
+        val digits=value.trim().map { when(it) { in '۰'..'۹' -> '0'+(it-'۰'); in '٠'..'٩' -> '0'+(it-'٠'); else -> it } }.joinToString("")
+        val p=digits.split('/', '-', '.')
+        if(p.size!=3) return false
+        val y=p[0].toInt(); val m=p[1].toInt(); val d=p[2].toInt()
+        if(y !in 1300..1500 || m !in 1..12 || d !in 1..31) return false
+        val c=PersianCalendar().apply { setLenient(false); clear(); set(y,m-1,d,12,0,0) }
+        c.timeInMillis > 0L
+    } catch (_: Exception) { false }
+}
 data class ReturnAssignment(val date: String, val driver: String, val passenger: String)
 data class ReminderItem(val id: Long, val date: String, val time: String, val title: String, val person: String, val destination: String, val repeat: String, val done: Boolean)
 
 fun loadDayPlans(p: android.content.SharedPreferences): List<DayPlan> = try {
-    val a = JSONArray(p.getString("day_plans", "[]")); (0 until a.length()).map { val o=a.getJSONObject(it); DayPlan(o.optString("date"),o.optString("driver"), (0 until o.optJSONArray("passengers").length()).map { i -> o.getJSONArray("passengers").getString(i) }) }
+    val a = JSONArray(p.getString("day_plans", "[]")); (0 until a.length()).mapNotNull { val o=a.optJSONObject(it) ?: return@mapNotNull null; val pa=o.optJSONArray("passengers") ?: JSONArray(); DayPlan(normalizeJalaliDate(o.optString("date")),o.optString("driver"), (0 until pa.length()).mapNotNull { i -> pa.optString(i).takeIf{it.isNotBlank()} }) }
 } catch (_: Exception) { emptyList() }
 fun saveDayPlans(p: android.content.SharedPreferences, list: List<DayPlan>) { val a=JSONArray(); list.forEach { a.put(JSONObject().put("date",it.date).put("driver",it.driver).put("passengers",JSONArray(it.passengers))) }; p.edit().putString("day_plans",a.toString()).apply() }
-fun loadReturnAssignments(p: android.content.SharedPreferences): List<ReturnAssignment> = try { val a=JSONArray(p.getString("return_assignments","[]")); (0 until a.length()).map { val o=a.getJSONObject(it); ReturnAssignment(o.optString("date"),o.optString("driver"),o.optString("passenger")) } } catch (_:Exception) { emptyList() }
+fun loadReturnAssignments(p: android.content.SharedPreferences): List<ReturnAssignment> = try { val a=JSONArray(p.getString("return_assignments","[]")); (0 until a.length()).map { val o=a.getJSONObject(it); ReturnAssignment(normalizeJalaliDate(o.optString("date")),o.optString("driver"),o.optString("passenger")) } } catch (_:Exception) { emptyList() }
 fun saveReturnAssignments(p: android.content.SharedPreferences, list: List<ReturnAssignment>) { val a=JSONArray(); list.forEach { a.put(JSONObject().put("date",it.date).put("driver",it.driver).put("passenger",it.passenger)) }; p.edit().putString("return_assignments",a.toString()).apply() }
-fun loadReminders(p: android.content.SharedPreferences): List<ReminderItem> = try { val a=JSONArray(p.getString("reminders","[]")); (0 until a.length()).map { val o=a.getJSONObject(it); ReminderItem(o.optLong("id"),o.optString("date"),o.optString("time"),o.optString("title"),o.optString("person"),o.optString("destination"),o.optString("repeat"),o.optBoolean("done")) } } catch (_:Exception) { emptyList() }
+fun loadReminders(p: android.content.SharedPreferences): List<ReminderItem> = try { val a=JSONArray(p.getString("reminders","[]")); (0 until a.length()).map { val o=a.getJSONObject(it); ReminderItem(o.optLong("id"),normalizeJalaliDate(o.optString("date")),o.optString("time"),o.optString("title"),o.optString("person"),o.optString("destination"),o.optString("repeat"),o.optBoolean("done")) } } catch (_:Exception) { emptyList() }
 fun saveReminders(p: android.content.SharedPreferences, list: List<ReminderItem>) { val a=JSONArray(); list.forEach { a.put(JSONObject().put("id",it.id).put("date",it.date).put("time",it.time).put("title",it.title).put("person",it.person).put("destination",it.destination).put("repeat",it.repeat).put("done",it.done)) }; p.edit().putString("reminders",a.toString()).apply() }
 
 @Composable
-fun MorningLayoutScreen(date: String, drivers: List<Person>, passengers: List<Person>, plans: List<DayPlan>, onSave: (List<DayPlan>) -> Unit) {
-    var driver by remember(date) { mutableStateOf("") }; var passengerText by remember(date) { mutableStateOf("") }
-    val todayPlans = plans.filter { it.date == date }
+fun MorningLayoutScreen(date: String, drivers: List<Person>, passengers: List<Person>, plans: List<DayPlan>, weeklyPlans: List<WeeklyPlan>, onSave: (List<DayPlan>) -> Unit, onSaveWeekly: (List<WeeklyPlan>) -> Unit) {
+    var chosenDate by remember(date) { mutableStateOf(date) }
+    var driver by remember(date) { mutableStateOf("") }
+    var passengerText by remember(date) { mutableStateOf("") }
+    var passengerCandidate by remember(date) { mutableStateOf("") }
+    var weeklyDay by remember(date) { mutableIntStateOf(0) }
+    var weeklyDriver by remember(date) { mutableStateOf("") }
+    var weeklyPassengerText by remember(date) { mutableStateOf("") }; var weeklyPassengerCandidate by remember(date) { mutableStateOf("") }
+    val weekdayNames = listOf("شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه")
+    val normalizedDate = normalizeJalaliDate(chosenDate)
+    val isRegularWeekday = persianWeekdayIndex(normalizedDate) in 0..4
+    val todayPlans = plans.filter { it.date == normalizedDate }.ifEmpty { val idx=persianWeekdayIndex(normalizedDate); if(idx in 0..4) weeklyPlans.filter{it.weekday==idx}.map{DayPlan(normalizedDate,it.driver,it.passengers)} else emptyList() }
     Column(Modifier.fillMaxSize()) {
         Text("چیدمان رفت", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Bold)
-        Text("تاریخ: $date", style=MaterialTheme.typography.bodySmall)
-        OutlinedTextField(driver,{driver=it},label={Text("نام راننده")},modifier=Modifier.fillMaxWidth())
-        OutlinedTextField(passengerText,{passengerText=it},label={Text("نام مسافرها؛ با ویرگول جدا کن")},modifier=Modifier.fillMaxWidth())
-        Text("راننده‌های ثبت‌شده: ${drivers.joinToString("، "){it.name}}",style=MaterialTheme.typography.bodySmall)
-        Text("مسافرهای ثبت‌شده: ${passengers.joinToString("، "){it.name}}",style=MaterialTheme.typography.bodySmall)
-        Button(onClick={ val names=passengerText.split(',', '،').map{it.trim()}.filter{it.isNotBlank()}; if(driver.isNotBlank() && names.isNotEmpty()) { onSave(plans.filterNot{it.date==date && it.driver==driver.trim()} + DayPlan(date,driver.trim(),names)); driver="";passengerText="" } },modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)) { Text("ثبت چیدمان رفت") }
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)) { items(todayPlans) { p -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) { Text(p.driver,fontWeight=FontWeight.Bold); Text(p.passengers.joinToString("، ")); TextButton(onClick={onSave(plans-p)}) { Text("حذف چیدمان") } } } } }
+        OutlinedTextField(chosenDate,{chosenDate=it},label={Text("تاریخ شمسی (سال/ماه/روز)")},modifier=Modifier.fillMaxWidth())
+        Text("برنامه هفتگی ثابت شنبه تا چهارشنبه",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=8.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            weekdayNames.forEachIndexed { index, label -> FilterChip(selected=weeklyDay==index,onClick={weeklyDay=index},label={Text(label)}) }
+        }
+        PersonPicker("راننده برنامه هفتگی",drivers,weeklyDriver,{weeklyDriver=it})
+        PersonPicker("افزودن مسافر به برنامه هفتگی",passengers,weeklyPassengerCandidate,{weeklyPassengerCandidate=it})
+        OutlinedButton(onClick={if(weeklyPassengerCandidate.isNotBlank()){weeklyPassengerText=listOf(weeklyPassengerText,weeklyPassengerCandidate).filter{it.isNotBlank()}.joinToString("، ");weeklyPassengerCandidate=""}},enabled=weeklyPassengerCandidate in passengers.map{it.name},modifier=Modifier.fillMaxWidth()){Text("افزودن مسافر انتخاب‌شده")}
+        OutlinedTextField(weeklyPassengerText,{weeklyPassengerText=it},label={Text("مسافران ثابت این روز؛ جداشده با ویرگول")},modifier=Modifier.fillMaxWidth())
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Button(onClick={val names=weeklyPassengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct();if(weeklyDriver in drivers.map{it.name}&&names.isNotEmpty()&&names.size<=3&&names.all{n->passengers.any{it.name==n}}){val clean=weeklyPlans.filterNot{it.weekday==weeklyDay&&(it.driver==weeklyDriver||it.passengers.any{n->n in names})};onSaveWeekly(clean+WeeklyPlan(weeklyDay,weeklyDriver.trim(),names));weeklyDriver="";weeklyPassengerText=""}},enabled=weeklyDriver in drivers.map{it.name}&&weeklyPassengerText.isNotBlank()&&weeklyPassengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct().size<=3&&weeklyPassengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.all{n->passengers.any{it.name==n}}) { Text("ذخیره الگوی هفتگی") }
+            OutlinedButton(onClick={val idx=persianWeekdayIndex(normalizedDate);if(idx in 0..4){val templates=weeklyPlans.filter{it.weekday==idx};if(templates.isNotEmpty())onSave(plans.filterNot{it.date==normalizedDate}+templates.map{DayPlan(normalizedDate,it.driver,it.passengers)})}},enabled=isValidJalaliDate(chosenDate)&&persianWeekdayIndex(normalizedDate) in 0..4) { Text("اعمال الگو به این تاریخ") }
+        }
+        val selectedTemplates=weeklyPlans.filter{it.weekday==weeklyDay}
+        if(selectedTemplates.isNotEmpty()) selectedTemplates.forEach { t -> ListItem(headlineContent={DriverNameWithCall(t.driver,drivers)},supportingContent={Text(t.passengers.joinToString("، "))},trailingContent={Row{TextButton(onClick={weeklyDriver=t.driver;weeklyPassengerText=t.passengers.joinToString("، ")}){Text("ویرایش")};TextButton(onClick={onSaveWeekly(weeklyPlans-t)}){Text("حذف")}}}) }
+        Text("پنجشنبه و جمعه: برنامه دستی مستقل برای هر تاریخ.",style=MaterialTheme.typography.bodySmall)
+        PersonPicker("جست‌وجوی راننده",drivers,driver,{driver=it})
+        PersonPicker("افزودن مسافر از فهرست",passengers,passengerCandidate,{passengerCandidate=it})
+        OutlinedButton(onClick={if(passengerCandidate.isNotBlank()){passengerText=listOf(passengerText,passengerCandidate).filter{it.isNotBlank()}.joinToString("، ");passengerCandidate=""}},enabled=passengerCandidate.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("افزودن مسافر انتخاب‌شده")}
+        OutlinedTextField(passengerText,{passengerText=it},label={Text("نام مسافران؛ با ویرگول جدا کن")},modifier=Modifier.fillMaxWidth(),minLines=2)
+        Text("ظرفیت پیشنهادی هر راننده ۳ نفر است؛ یک یا دو نفر هم مجاز است.",style=MaterialTheme.typography.bodySmall)
+        Text("پیشنهاد خودکار از تطابق متن آدرس راننده و مسافر برای اولویت‌بندی استفاده می‌کند؛ مسیریابی نقشه‌ای/محاسبه فاصله جغرافیایی نیست.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(onClick={
+            val names=passengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct()
+            if(driver in drivers.map{it.name} && names.isNotEmpty() && names.size<=3 && (!isRegularWeekday || names.all{n->passengers.any{it.name==n}})) {
+                val clean=plans.filterNot{it.date==normalizedDate && (it.driver==driver || it.passengers.any{n->n in names})}
+                onSave(clean+DayPlan(normalizedDate,driver.trim(),names)); driver=""; passengerText=""
+            }
+        },enabled=driver in drivers.map{it.name}&&passengerText.isNotBlank()&&passengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct().size<=3&&isValidJalaliDate(chosenDate)&&(!isRegularWeekday||passengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.all{n->passengers.any{it.name==n}}),modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)) { Text("ذخیره چیدمان این روز") }
+        OutlinedButton(onClick={
+            val suggestions=suggestMorningPlans(normalizedDate,drivers,passengers)
+            if(suggestions.isNotEmpty() && suggestions.sumOf{it.passengers.size}==passengers.map{it.name}.distinct().size) onSave(plans.filterNot{it.date==normalizedDate}+suggestions)
+        },enabled=drivers.isNotEmpty()&&passengers.isNotEmpty()&&passengers.size<=drivers.size*3&&isValidJalaliDate(chosenDate),modifier=Modifier.fillMaxWidth()) { Text("پیشنهاد چینش خودکار (ظرفیت ۳ نفر؛ اولویت تطابق آدرس)") }
+        Text("چینش ذخیره‌شده",fontWeight=FontWeight.Bold)
+        LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)) { items(todayPlans) { p -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) {
+            DriverNameWithCall(p.driver,drivers); Text("${p.passengers.size} مسافر • ${p.passengers.joinToString("، ")}")
+            Row { TextButton(onClick={driver=p.driver;passengerText=p.passengers.joinToString("، ")}){Text("ویرایش")};TextButton(onClick={onSave(plans-p)}){Text("حذف")}}
+        } } } }
     }
 }
 
+fun suggestMorningPlans(date:String, drivers:List<Person>, passengers:List<Person>):List<DayPlan> {
+    val availableDrivers=drivers.distinctBy{it.name}.filter{it.name.isNotBlank()}
+    val unassigned=passengers.distinctBy{it.name}.filter{it.name.isNotBlank()}.toMutableList()
+    val orderedDrivers=availableDrivers.sortedByDescending { d ->
+        val key=d.address.trim().lowercase(Locale.ROOT)
+        if(key.isBlank()) 0 else unassigned.count { it.address.trim().lowercase(Locale.ROOT)==key }
+    }
+    val result=mutableListOf<DayPlan>()
+    orderedDrivers.forEach { driver ->
+        val key=driver.address.trim().lowercase(Locale.ROOT)
+        val sameAddress=if(key.isBlank()) emptyList() else unassigned.filter{it.address.trim().lowercase(Locale.ROOT)==key}.take(3)
+        val chosen=(sameAddress+unassigned.filterNot{it in sameAddress}.take((3-sameAddress.size).coerceAtLeast(0))).take(3)
+        if(chosen.isNotEmpty()) {
+            result += DayPlan(date,driver.name,chosen.map{it.name})
+            unassigned.removeAll(chosen.toSet())
+        }
+    }
+    return result
+}
+
 @Composable
-fun ReturnLayoutScreen(date: String, plans: List<DayPlan>, assignments: List<ReturnAssignment>, onSave: (List<ReturnAssignment>) -> Unit) {
-    val morning = plans.filter { it.date == date }
-    val todayReturns = assignments.filter { it.date == date }
-    val assigned = todayReturns.map { it.passenger }.toSet()
-    val remaining = morning.flatMap { it.passengers }.distinct().filterNot { it in assigned }
-    var driver by remember(date) { mutableStateOf("") }; var selected by remember(date) { mutableStateOf(setOf<String>()) }
-    Column(Modifier.fillMaxSize()) {
+fun ReturnLayoutScreen(date: String, plans: List<DayPlan>, weeklyPlans: List<WeeklyPlan>, assignments: List<ReturnAssignment>, drivers: List<Person>, onSave: (List<ReturnAssignment>) -> Unit) {
+    var chosenDate by remember(date) { mutableStateOf(date) }
+    val normalizedDate=normalizeJalaliDate(chosenDate)
+    val morning=plans.filter{it.date==normalizedDate}.ifEmpty{val idx=persianWeekdayIndex(normalizedDate);if(idx in 0..4)weeklyPlans.filter{it.weekday==idx}.map{DayPlan(normalizedDate,it.driver,it.passengers)}else emptyList()};val todayReturns=assignments.filter{it.date==normalizedDate}
+    val assigned=todayReturns.map{it.passenger}.toSet();val remaining=morning.flatMap{it.passengers}.distinct().filterNot{it in assigned}
+    var driver by remember(chosenDate){mutableStateOf("")};var selected by remember(chosenDate){mutableStateOf(setOf<String>())};var editingPassenger by remember(chosenDate){mutableStateOf("")}
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text("چیدمان برگشت",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-        Text("فقط برای $date؛ چیدمان صبح تغییر نمی‌کند.",style=MaterialTheme.typography.bodySmall)
-        Text("چیدمان رفت امروز",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=8.dp))
-        if(morning.isEmpty()) Text("برای این روز هنوز چیدمان رفت ثبت نشده است.")
-        morning.forEach { p -> ListItem(headlineContent={Text(p.driver)},supportingContent={Text(p.passengers.joinToString("، "))}) }
-        Divider()
-        Text("مسافرهای باقی‌مانده برای برگشت: ${remaining.size}",fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=8.dp))
-        if(remaining.isEmpty()) Text("همه مسافرها تعیین‌تکلیف شده‌اند.")
-        remaining.forEach { name -> Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) { Text(name,modifier=Modifier.padding(10.dp)); Checkbox(checked=name in selected,onCheckedChange={checked->selected=if(checked) selected+name else selected-name}) } }
-        OutlinedTextField(driver,{driver=it},label={Text("راننده برگشت")},modifier=Modifier.fillMaxWidth())
-        Button(onClick={if(driver.isNotBlank() && selected.isNotEmpty()){onSave(assignments+selected.map{ReturnAssignment(date,driver.trim(),it)});selected=emptySet();driver=""}},modifier=Modifier.fillMaxWidth()) { Text("ثبت مسافرهای انتخاب‌شده برای این راننده") }
-        Text("ثبت‌شده‌های برگشت",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp))
-        todayReturns.forEach { a -> ListItem(headlineContent={Text(a.passenger)},supportingContent={Text("راننده: ${a.driver}")},trailingContent={TextButton(onClick={onSave(assignments-a)}){Text("لغو")}}) }
+        OutlinedTextField(chosenDate,{chosenDate=it},label={Text("تاریخ شمسی")},modifier=Modifier.fillMaxWidth())
+        Text("چیدمان رفت مرجع این روز است؛ تخصیص برگشت آن را تغییر نمی‌دهد.",style=MaterialTheme.typography.bodySmall)
+        Text("چیدمان رفت",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=8.dp))
+        if(morning.isEmpty())Text("برای این تاریخ چیدمان رفت ثبت نشده است.")
+        morning.forEach{p->ListItem(headlineContent={DriverNameWithCall(p.driver,drivers)},supportingContent={Text(p.passengers.joinToString("، "))})}
+        HorizontalDivider()
+        Text("مسافران تخصیص‌نیافته: ${remaining.size}",fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=8.dp))
+        remaining.forEach{n->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(n,Modifier.padding(10.dp));Checkbox(checked=n in selected,onCheckedChange={selected=if(it)selected+n else selected-n})}}
+        PersonPicker("جست‌وجوی راننده برگشت",drivers,driver,{driver=it})
+        Button(onClick={if(driver.isNotBlank()&&selected.isNotEmpty()){val base=if(editingPassenger.isNotBlank())assignments.filterNot{it.date==normalizedDate&&it.passenger==editingPassenger}else assignments;onSave(base+selected.map{ReturnAssignment(normalizedDate,driver.trim(),it)});selected=emptySet();driver="";editingPassenger=""}},enabled=driver in drivers.map{it.name}&&selected.isNotEmpty()&&isValidJalaliDate(chosenDate),modifier=Modifier.fillMaxWidth()){Text(if(editingPassenger.isBlank())"ثبت تخصیص برگشت" else "ذخیره تغییر راننده") }
+        Text("تخصیص‌های ثبت‌شده",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp))
+        todayReturns.forEach{a->ListItem(headlineContent={Text(a.passenger)},supportingContent={DriverNameWithCall(a.driver,drivers)},trailingContent={Row{TextButton(onClick={driver=a.driver;selected=setOf(a.passenger);editingPassenger=a.passenger}){Text("ویرایش")};TextButton(onClick={onSave(assignments-a);if(editingPassenger==a.passenger){editingPassenger="";selected=emptySet();driver=""}}){Text("لغو")}}})}
     }
 }
 
+
 @Composable
-fun RemindersScreen(reminders: List<ReminderItem>, onSave: (List<ReminderItem>) -> Unit, context: Context) {
-    var date by remember { mutableStateOf(SimpleDateFormat("yyyy/MM/dd", Locale("fa","IR")).format(Date())) }
+fun RemindersScreen(reminders: List<ReminderItem>, people: List<Person>, onSave: (List<ReminderItem>) -> Unit, context: Context) {
+    var date by remember { mutableStateOf(persianToday()) }
     var time by remember { mutableStateOf("15:00") }; var title by remember { mutableStateOf("") }; var person by remember { mutableStateOf("") }; var destination by remember { mutableStateOf("") }; var repeat by remember { mutableStateOf("بدون تکرار") }; var editId by remember { mutableStateOf<Long?>(null) }
     Column(Modifier.fillMaxSize()) {
         Text("یادآوری",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
@@ -89,53 +181,133 @@ fun RemindersScreen(reminders: List<ReminderItem>, onSave: (List<ReminderItem>) 
         OutlinedTextField(date,{date=it},label={Text("تاریخ شمسی")},modifier=Modifier.fillMaxWidth())
         OutlinedTextField(time,{time=it},label={Text("ساعت؛ مثل 15:00")},modifier=Modifier.fillMaxWidth())
         OutlinedTextField(title,{title=it},label={Text("چه کاری باید انجام شود؟")},modifier=Modifier.fillMaxWidth())
-        OutlinedTextField(person,{person=it},label={Text("نام شخص (اختیاری)")},modifier=Modifier.fillMaxWidth())
+        PersonPicker("نام شخص (اختیاری)",people,person,{person=it})
         OutlinedTextField(destination,{destination=it},label={Text("مقصد / محل (اختیاری)")},modifier=Modifier.fillMaxWidth())
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) { listOf("بدون تکرار","روزانه","ماهانه").forEach { FilterChip(selected=repeat==it,onClick={repeat=it},label={Text(it)}) } }
-        Button(onClick={ val id=editId ?: System.currentTimeMillis(); val item=ReminderItem(id,date.trim(),time.trim(),title.trim(),person.trim(),destination.trim(),repeat,false); if(item.title.isNotBlank() && item.date.isNotBlank() && item.time.matches(Regex("\\d{1,2}:\\d{2}"))){ cancelReminder(context,id); onSave(if(editId==null) reminders+item else reminders.map{if(it.id==id)item else it}); scheduleReminder(context,item); editId=null; title="";person="";destination="" } },modifier=Modifier.fillMaxWidth()) { Text(if(editId==null) "ذخیره یادآوری و تنظیم آلارم" else "ذخیره تغییرات") }
+        Button(onClick={ val id=editId ?: System.currentTimeMillis(); val item=ReminderItem(id,date.trim(),time.trim(),title.trim(),person.trim(),destination.trim(),repeat,false); if(item.title.isNotBlank() && (item.person.isBlank() || people.any{it.name==item.person}) && parseReminderDateTime(item.date, item.time) != null){ cancelReminder(context,id); onSave(if(editId==null) reminders+item else reminders.map{if(it.id==id)item else it}); appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),if(editId==null)"ثبت یادآوری" else "ویرایش یادآوری",item.title,"${item.date} ${item.time}"); scheduleReminder(context,item); editId=null; title="";person="";destination="" } },modifier=Modifier.fillMaxWidth()) { Text(if(editId==null) "ذخیره یادآوری و تنظیم آلارم" else "ذخیره تغییرات") }
         Text("یادآوری‌های ثبت‌شده",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp))
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(5.dp)) { items(reminders.sortedWith(compareBy<ReminderItem>{it.done}.thenBy{it.date}.thenBy{it.time})) { r -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) { Text(r.title,fontWeight=FontWeight.Bold); Text("${r.date} • ${r.time} • ${r.repeat}"); if(r.person.isNotBlank()) Text("شخص: ${r.person}"); if(r.destination.isNotBlank()) Text("مقصد: ${r.destination}"); Row { TextButton(onClick={date=r.date;time=r.time;title=r.title;person=r.person;destination=r.destination;repeat=r.repeat;editId=r.id}){Text("ویرایش")}; TextButton(onClick={onSave(reminders.map{if(it.id==r.id) it.copy(done=!it.done) else it})}){Text(if(r.done) "بازگرداندن" else "انجام شد")}; TextButton(onClick={cancelReminder(context,r.id);onSave(reminders.filterNot{it.id==r.id});if(editId==r.id)editId=null}){Text("حذف")} } } } } }
+        LazyColumn(verticalArrangement=Arrangement.spacedBy(5.dp)) { items(reminders.sortedWith(compareBy<ReminderItem>{it.done}.thenBy{it.date}.thenBy{it.time})) { r -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) { Text(r.title,fontWeight=FontWeight.Bold); Text("${r.date} • ${r.time} • ${r.repeat}"); if(r.person.isNotBlank()) Text("شخص: ${r.person}"); if(r.destination.isNotBlank()) Text("مقصد: ${r.destination}"); Row { TextButton(onClick={date=r.date;time=r.time;title=r.title;person=r.person;destination=r.destination;repeat=r.repeat;editId=r.id}){Text("ویرایش")}; TextButton(onClick={val updated=r.copy(done=!r.done);onSave(reminders.map{if(it.id==r.id)updated else it});if(updated.done)cancelReminder(context,r.id) else scheduleReminder(context,updated);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"تغییر یادآوری",r.title,if(updated.done)"انجام شد" else "فعال شد")}){Text(if(r.done) "بازگرداندن" else "انجام شد")}; TextButton(onClick={cancelReminder(context,r.id);onSave(reminders.filterNot{it.id==r.id});appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"حذف یادآوری",r.title,"حذف شد");if(editId==r.id)editId=null}){Text("حذف")} } } } } }
     }
 }
 
 fun scheduleReminder(context: Context, reminder: ReminderItem) {
     try {
-        val digits = reminder.date.map { when(it) { in '۰'..'۹' -> '0'+(it-'۰'); in '٠'..'٩' -> '0'+(it-'٠'); else -> it } }.joinToString("")
-        val parts=digits.split('/', '-', '.'); if(parts.size!=3) return
-        val y=parts[0].toInt(); val m=parts[1].toInt(); val d=parts[2].toInt(); val hm=reminder.time.split(':'); val hour=hm[0].toInt(); val minute=hm[1].toInt()
-        // Accept Gregorian dates directly; Jalali input is converted below.
-        val gregorian=if(y<1700) jalaliToGregorian(y,m,d) else Triple(y,m,d)
-        val cal=Calendar.getInstance().apply { set(gregorian.first,gregorian.second-1,gregorian.third,hour,minute,0);set(Calendar.MILLISECOND,0) }
-        if(cal.timeInMillis<=System.currentTimeMillis()) return
-        val intent=Intent(context,ReminderAlarmReceiver::class.java).putExtra("title",reminder.title).putExtra("person",reminder.person).putExtra("destination",reminder.destination).putExtra("repeat",reminder.repeat).putExtra("id",reminder.id)
-        val pi=PendingIntent.getBroadcast(context,reminder.id.toInt(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val alarm=context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,cal.timeInMillis,pi)
-    } catch (_:Exception) { }
+        val parsed = parseReminderDateTime(reminder.date, reminder.time) ?: return
+        var triggerAt = parsed.timeInMillis
+        if (triggerAt <= System.currentTimeMillis()) {
+            if (reminder.repeat == "بدون تکرار") return
+            val next = Calendar.getInstance().apply { timeInMillis = triggerAt }
+            val originalDay=next.get(Calendar.DAY_OF_MONTH)
+            do {
+                if (reminder.repeat == "روزانه") add(Calendar.DAY_OF_YEAR, 1)
+                else if (reminder.repeat == "ماهانه") { add(Calendar.MONTH, 1); set(Calendar.DAY_OF_MONTH, minOf(originalDay,getActualMaximum(Calendar.DAY_OF_MONTH))) }
+                else return
+            } while (timeInMillis <= System.currentTimeMillis())
+            triggerAt = next.timeInMillis
+        }
+        val intent = Intent(context, ReminderAlarmReceiver::class.java)
+            .putExtra("title", reminder.title)
+            .putExtra("person", reminder.person)
+            .putExtra("destination", reminder.destination)
+            .putExtra("repeat", reminder.repeat)
+            .putExtra("id", reminder.id)
+            .putExtra("hour", parsed.get(Calendar.HOUR_OF_DAY))
+            .putExtra("minute", parsed.get(Calendar.MINUTE))
+            .putExtra("dayOfMonth", parsed.get(Calendar.DAY_OF_MONTH))
+            .putExtra("triggerAt", triggerAt)
+        val pi = PendingIntent.getBroadcast(context, reminder.id.toInt(), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+    } catch (_: Exception) { }
 }
-fun cancelReminder(context: Context,id:Long) { val pi=PendingIntent.getBroadcast(context,id.toInt(),Intent(context,ReminderAlarmReceiver::class.java),PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE) ?: return; (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pi);pi.cancel() }
 
-class ReminderAlarmReceiver: BroadcastReceiver() {
-    override fun onReceive(context: Context,intent: Intent) {
+fun parseReminderDateTime(date: String, time: String): Calendar? {
+    val digits = date.trim().map { when (it) {
+        in '۰'..'۹' -> '0' + (it - '۰')
+        in '٠'..'٩' -> '0' + (it - '٠')
+        else -> it
+    } }.joinToString("")
+    val parts = digits.split('/', '-', '.')
+    val normalizedTime = time.trim().map { when (it) {
+        in '۰'..'۹' -> '0' + (it - '۰')
+        in '٠'..'٩' -> '0' + (it - '٠')
+        else -> it
+    } }.joinToString("")
+    val hm = normalizedTime.split(':')
+    if (parts.size != 3 || hm.size != 2) return null
+    val y = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val d = parts[2].toIntOrNull() ?: return null
+    val hour = hm[0].toIntOrNull() ?: return null
+    val minute = hm[1].toIntOrNull() ?: return null
+    if (m !in 1..12 || d !in 1..31 || hour !in 0..23 || minute !in 0..59) return null
+    val gregorian = if (y < 1700) {
+        if (!isValidJalaliDate(date)) return null
+        jalaliToGregorian(y, m, d)
+    } else Triple(y, m, d)
+    return Calendar.getInstance().apply {
+        setLenient(false)
+        clear()
+        set(gregorian.first, gregorian.second - 1, gregorian.third, hour, minute, 0)
+        set(Calendar.MILLISECOND, 0)
+        if (get(Calendar.YEAR) != gregorian.first || get(Calendar.MONTH) != gregorian.second - 1 || get(Calendar.DAY_OF_MONTH) != gregorian.third) throw IllegalArgumentException("Invalid date")
+    }
+}
+
+fun cancelReminder(context: Context, id: Long) {
+    val pi = PendingIntent.getBroadcast(context, id.toInt(), Intent(context, ReminderAlarmReceiver::class.java),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE) ?: return
+    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pi)
+    pi.cancel()
+}
+
+class ReminderAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            val prefs=context.getSharedPreferences("rahvar_data_v2", Context.MODE_PRIVATE)
-            loadReminders(prefs).filter { !it.done }.forEach { scheduleReminder(context,it) }
+            val prefs = context.getSharedPreferences("rahvar_data_v2", Context.MODE_PRIVATE)
+            loadReminders(prefs).filter { !it.done }.forEach { scheduleReminder(context, it) }
             return
         }
-        val manager=context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel="hammasir_reminders"
-        if(Build.VERSION.SDK_INT>=26) manager.createNotificationChannel(NotificationChannel(channel,"یادآوری‌های هم‌مسیر",NotificationManager.IMPORTANCE_HIGH))
-        val title=intent.getStringExtra("title") ?: "یادآوری هم‌مسیر"; val person=intent.getStringExtra("person").orEmpty(); val destination=intent.getStringExtra("destination").orEmpty()
-        val body=listOf(person,destination).filter{it.isNotBlank()}.joinToString(" • ")
-        val notification=NotificationCompat.Builder(context,channel).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(body.ifBlank{"زمان انجام یادآوری رسیده است."}).setStyle(NotificationCompat.BigTextStyle().bigText(listOf(title,body).filter{it.isNotBlank()}.joinToString("\n"))).setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).build()
-        val id=intent.getLongExtra("id",System.currentTimeMillis())
-        manager.notify(id.toInt(),notification)
-        val repeat=intent.getStringExtra("repeat").orEmpty()
-        if (repeat=="روزانه" || repeat=="ماهانه") {
-            val next=Calendar.getInstance().apply { if(repeat=="روزانه") add(Calendar.DAY_OF_YEAR,1) else add(Calendar.MONTH,1); set(Calendar.SECOND,0);set(Calendar.MILLISECOND,0) }
-            val nextIntent=Intent(context,ReminderAlarmReceiver::class.java).putExtra("title",title).putExtra("person",person).putExtra("destination",destination).putExtra("repeat",repeat).putExtra("id",id)
-            val pi=PendingIntent.getBroadcast(context,id.toInt(),nextIntent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next.timeInMillis,pi)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = "hammasir_reminders"
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
+            NotificationChannel(channel, "یادآوری‌های هم‌مسیر", NotificationManager.IMPORTANCE_HIGH))
+        val title = intent.getStringExtra("title") ?: "یادآوری هم‌مسیر"
+        val person = intent.getStringExtra("person").orEmpty()
+        val destination = intent.getStringExtra("destination").orEmpty()
+        val body = listOf(person, destination).filter { it.isNotBlank() }.joinToString(" • ")
+        val id = intent.getLongExtra("id", System.currentTimeMillis())
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body.ifBlank { "زمان انجام یادآوری رسیده است." })
+            .setStyle(NotificationCompat.BigTextStyle().bigText(listOf(title, body).filter { it.isNotBlank() }.joinToString("\n")))
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true).build()
+        manager.notify(id.toInt(), notification)
+        val repeat = intent.getStringExtra("repeat").orEmpty()
+        if (repeat == "روزانه" || repeat == "ماهانه") {
+            val scheduledAt=intent.getLongExtra("triggerAt",System.currentTimeMillis())
+            val originalDay=intent.getIntExtra("dayOfMonth",Calendar.getInstance().get(Calendar.DAY_OF_MONTH))
+            val next = Calendar.getInstance().apply {
+                timeInMillis=scheduledAt
+                set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                do {
+                    if (repeat == "روزانه") add(Calendar.DAY_OF_YEAR, 1) else {
+                        add(Calendar.MONTH, 1)
+                        set(Calendar.DAY_OF_MONTH, minOf(originalDay,getActualMaximum(Calendar.DAY_OF_MONTH)))
+                    }
+                } while (timeInMillis <= System.currentTimeMillis())
+            }
+            val nextIntent = Intent(context, ReminderAlarmReceiver::class.java)
+                .putExtra("title", title).putExtra("person", person).putExtra("destination", destination)
+                .putExtra("repeat", repeat).putExtra("id", id)
+                .putExtra("hour", next.get(Calendar.HOUR_OF_DAY)).putExtra("minute", next.get(Calendar.MINUTE))
+                .putExtra("dayOfMonth", originalDay).putExtra("triggerAt", next.timeInMillis)
+            val pi = PendingIntent.getBroadcast(context, id.toInt(), nextIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+                .setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.timeInMillis, pi)
         }
     }
 }
@@ -159,7 +331,7 @@ data class LunchRecord(val id: Long, val date: String, val route: String, val dr
 
 fun loadLunchRecords(p: android.content.SharedPreferences): List<LunchRecord> = try {
     val a = JSONArray(p.getString("lunch_records", "[]"))
-    (0 until a.length()).map { i -> val o=a.getJSONObject(i); LunchRecord(o.optLong("id"),o.optString("date"),o.optString("route"),o.optString("driver"),o.optString("note")) }
+    (0 until a.length()).map { i -> val o=a.getJSONObject(i); LunchRecord(o.optLong("id"),normalizeJalaliDate(o.optString("date")),o.optString("route"),o.optString("driver"),o.optString("note")) }
 } catch (_: Exception) { emptyList() }
 fun saveLunchRecords(p: android.content.SharedPreferences, list: List<LunchRecord>) {
     val a=JSONArray(); list.forEach { a.put(JSONObject().put("id",it.id).put("date",it.date).put("route",it.route).put("driver",it.driver).put("note",it.note)) }
@@ -168,57 +340,66 @@ fun saveLunchRecords(p: android.content.SharedPreferences, list: List<LunchRecor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LunchScreen(date: String, drivers: List<Person>, records: List<LunchRecord>, onSave: (List<LunchRecord>) -> Unit) {
-    val routes = listOf("ناهار اداری", "ناهار مشیز", "ناهار بردسیر")
-    var selectedRoute by remember { mutableStateOf(routes.first()) }
-    var selectedDriver by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var showHistory by remember { mutableStateOf(false) }
-    val todays = records.filter { it.date == date && it.route == selectedRoute }
-    val sentToday = todays.map { it.driver }.toSet()
-    val historicalCounts = records.filter { it.route == selectedRoute }.groupingBy { it.driver }.eachCount()
+fun LunchScreen(date: String, drivers: List<Person>, records: List<LunchRecord>, entries: List<Entry>, onSave: (List<LunchRecord>) -> Unit) {
+    val context=LocalContext.current
+    val routes=listOf("ناهار اداری","ناهار مشیز","ناهار بردسیر")
+    var selectedRoute by remember{mutableStateOf(routes.first())};var selectedDriver by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var range by remember{mutableStateOf("هفته")}
+    val todayRecords=records.filter{it.date==date};val sentToday=todayRecords.map{it.driver}.toSet()
+    val month=date.take(7);val monthRecords=records.filter{it.date.startsWith(month)}
+    val todayWeekday=weekdayOfJalali(date)
+    val now=System.currentTimeMillis()
+    val unavailable=drivers.mapNotNull { d -> currentEntry(entries,d.name,date)?.takeIf { it.createdAt>0L && now < it.createdAt + it.durationMinutes*60000L }?.let { d.name } }.toSet()
+    val previousSameWeekday=jalaliDateEpoch(date)-7L*86400000L
+    val recommended=drivers.filter{it.name !in sentToday && it.name !in unavailable}.sortedWith(
+        compareBy<Person>{p->records.count{it.driver==p.name&&it.route==selectedRoute&&jalaliDateEpoch(it.date)==previousSameWeekday}}
+            .thenBy{p->monthRecords.count{it.driver==p.name&&it.route==selectedRoute}}
+            .thenBy{p->records.count{it.driver==p.name&&it.route==selectedRoute}})
     Column(Modifier.fillMaxSize()) {
-        Text("برنامه ناهار", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Bold)
-        Text("تاریخ: $date • سوابق هر مسیر جداگانه نگهداری می‌شود.", style=MaterialTheme.typography.bodySmall)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            routes.forEach { route -> FilterChip(selected=selectedRoute==route,onClick={selectedRoute=route;selectedDriver=""},label={Text(route)}) }
-        }
-        Text("ثبت راننده برای $selectedRoute",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp))
-        if (drivers.isEmpty()) Text("ابتدا راننده‌ها را ثبت کن.")
-        else {
-            var expanded by remember { mutableStateOf(false) }
-            ExposedDropdownMenuBox(expanded=expanded,onExpandedChange={expanded=it}) {
-                OutlinedTextField(value=selectedDriver,onValueChange={selectedDriver=it},label={Text("جست‌وجو و انتخاب راننده")},modifier=Modifier.menuAnchor().fillMaxWidth(),singleLine=true)
-                ExposedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
-                    drivers.filter { it.name.contains(selectedDriver,ignoreCase=true) || selectedDriver.isBlank() }.forEach { d ->
-                        DropdownMenuItem(text={Text(d.name)},onClick={selectedDriver=d.name;expanded=false})
-                    }
-                }
-            }
-        }
+        Text("برنامه ناهار",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+        Text("تاریخ شمسی: $date",style=MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){routes.forEach{r->FilterChip(selected=selectedRoute==r,onClick={selectedRoute=r;selectedDriver=""},label={Text(r)})}}
+        Text("پیشنهاد چرخشی برای $selectedRoute",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=8.dp))
+        if(unavailable.isNotEmpty()) Text("افراد درگیر مأموریت/وضعیت فعال از پیشنهاد کنار گذاشته شدند.",style=MaterialTheme.typography.bodySmall)
+        if(recommended.isNotEmpty())Text("پیشنهاد اول: ${recommended.first().name} • مجموع اعزام‌های ثبت‌شده: ${records.count{it.driver==recommended.first().name&&it.route==selectedRoute}}",style=MaterialTheme.typography.bodySmall)
+        PersonPicker("جست‌وجو یا انتخاب راننده",drivers,selectedDriver,{selectedDriver=it})
         OutlinedTextField(note,{note=it},label={Text("توضیحات (اختیاری)")},modifier=Modifier.fillMaxWidth())
-        Button(onClick={ if(selectedDriver.isNotBlank() && selectedDriver !in sentToday) { onSave(records+LunchRecord(System.currentTimeMillis(),date,selectedRoute,selectedDriver,note.trim()));selectedDriver="";note="" } },enabled=selectedDriver.isNotBlank() && selectedDriver !in sentToday,modifier=Modifier.fillMaxWidth().padding(top=6.dp)) { Text("ثبت اعزام برای ناهار") }
-        Text("وضعیت راننده‌ها در این مسیر",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=14.dp))
-        Text("اعزام‌شده امروز: ${sentToday.size} نفر",style=MaterialTheme.typography.bodySmall)
-        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            items(drivers) { d ->
-                val went=d.name in sentToday
-                val total=historicalCounts[d.name] ?: 0
-                Card(Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent={Text(d.name,fontWeight=FontWeight.SemiBold)},supportingContent={Text(if(went) "امروز رفته • سوابق این مسیر: $total بار" else "امروز نرفته • سوابق این مسیر: $total بار")},trailingContent={
-                        Row {
-                            Text(if(went) "رفته" else "نرفته",color=if(went) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                            if(went) TextButton(onClick={onSave(records.filterNot{it.date==date&&it.route==selectedRoute&&it.driver==d.name})}){Text("لغو")}
-                        }
-                    })
-                }
-            }
-            item {
-                TextButton(onClick={showHistory=!showHistory}) { Text(if(showHistory) "بستن سوابق" else "نمایش سوابق قبلی این مسیر") }
-                if(showHistory) records.filter{it.route==selectedRoute}.sortedByDescending{it.date}.forEach { r ->
-                    ListItem(headlineContent={Text(r.driver)},supportingContent={Text("${r.date} • ${r.note}")},trailingContent={TextButton(onClick={onSave(records-r)}){Text("حذف")}})
-                }
-            }
+        Button(onClick={if(drivers.any{it.name==selectedDriver}&&selectedDriver !in sentToday){onSave(records+LunchRecord(System.currentTimeMillis(),date,selectedRoute,selectedDriver,note.trim()));appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"ثبت ناهار",selectedDriver,"$selectedRoute • $date");selectedDriver="";note=""}},enabled=drivers.any{it.name==selectedDriver}&&selectedDriver !in sentToday,modifier=Modifier.fillMaxWidth().padding(top=5.dp)){Text("ثبت اعزام ناهار")}
+        Button(onClick={val text=buildString{append("سوابق ناهار • $date\n");routes.forEach{route->append("\n$route\n");records.filter{it.route==route}.sortedByDescending{it.date}.forEach{append("${it.date} • ${it.driver}\n")}}};val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"اشتراک سوابق ناهار",date,"متن");context.startActivity(Intent.createChooser(intent,"اشتراک سوابق ناهار"))},modifier=Modifier.fillMaxWidth()){Text("اشتراک سوابق ناهار")}
+        Button(onClick={
+            val rows=mutableListOf(listOf("تاریخ شمسی","مسیر ناهار","راننده","توضیحات"))
+            records.sortedByDescending{it.date}.forEach{rows.add(listOf(it.date,it.route,it.driver,it.note))}
+            appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"خروجی اکسل","سوابق ناهار","درخواست ساخت فایل اکسل");shareExcel(context,"سوابق_ناهار_$date.xlsx","سوابق ناهار",rows)
+        },modifier=Modifier.fillMaxWidth()){Text("خروجی اکسل سوابق ناهار")}
+        Text("سوابق سه مسیر",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp))
+        routes.forEach{route->val count=records.count{it.route==route};val today=records.count{it.route==route&&it.date==date};Card(Modifier.fillMaxWidth().padding(vertical=3.dp)){Column(Modifier.padding(9.dp)){Text(route,fontWeight=FontWeight.Bold);Text("امروز: $today • کل سوابق: $count");records.filter{it.route==route&&it.date==date}.forEach{Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){DriverNameWithCall(it.driver,drivers);Text(" • ${it.date}")}}}}}
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.padding(vertical=6.dp)){listOf("هفته","ماه").forEach{FilterChip(selected=range==it,onClick={range=it},label={Text("سابقه $it")})}}
+        val history=if(range=="ماه") monthRecords else records.filter { jalaliDateEpoch(it.date) in (jalaliDateEpoch(date)-6L*86400000L)..jalaliDateEpoch(date) }
+        Text("سوابق ${range}انه (همه مسیرها)",fontWeight=FontWeight.Bold)
+        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            items(history.sortedByDescending{it.date}){r->ListItem(headlineContent={DriverNameWithCall(r.driver,drivers)},supportingContent={Text("${r.route} • ${r.date}")},trailingContent={TextButton(onClick={onSave(records-r);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"حذف سابقه ناهار",r.driver,"${r.route} • ${r.date}")}){Text("حذف")}})}
         }
     }
+}
+
+fun jalaliDateEpoch(value:String):Long {
+    return try {
+        val normalized=normalizeJalaliDate(value)
+        if(!isValidJalaliDate(normalized)) return 0L
+        val p=normalized.split('/')
+        val g=jalaliToGregorian(p[0].toInt(),p[1].toInt(),p[2].toInt())
+        java.util.Calendar.getInstance().apply{clear();set(g.first,g.second-1,g.third,12,0,0)}.timeInMillis
+    } catch (_:Exception) { 0L }
+}
+
+fun weekdayOfJalali(value:String):Int {
+    return try {
+        val epoch=jalaliDateEpoch(value)
+        if(epoch==0L) -1 else java.util.Calendar.getInstance().apply{timeInMillis=epoch}.get(java.util.Calendar.DAY_OF_WEEK)
+    } catch (_:Exception) { -1 }
+}
+
+@Composable
+fun DriverNameWithCall(name:String, drivers:List<Person>) {
+    val context=LocalContext.current;val phone=drivers.firstOrNull{it.name==name}?.phone.orEmpty()
+    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Text(name,fontWeight=FontWeight.SemiBold);if(phone.isNotBlank()) IconButton(onClick={context.startActivity(Intent(Intent.ACTION_DIAL,Uri.parse("tel:${Uri.encode(phone)}")))},modifier=Modifier.size(34.dp)){Icon(androidx.compose.material.icons.Icons.Default.Call,contentDescription="تماس با $name")} }
 }
