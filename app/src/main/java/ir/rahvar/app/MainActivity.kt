@@ -25,7 +25,6 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import android.icu.util.PersianCalendar
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,8 +39,13 @@ data class Person(val name:String, val phone:String, val address:String, val not
 data class Entry(val kind:String, val person:String, val vehicle:String, val detail:String, val time:String, val date:String, val km:Double=0.0, val createdAt:Long=0L, val durationMinutes:Int=0)
 
 fun persianToday(): String {
-    val c = PersianCalendar()
-    return "%04d/%02d/%02d".format(Locale.US, c.get(PersianCalendar.YEAR), c.get(PersianCalendar.MONTH)+1, c.get(PersianCalendar.DAY_OF_MONTH))
+    val today = java.util.Calendar.getInstance()
+    val jalali = gregorianToJalali(
+        today.get(java.util.Calendar.YEAR),
+        today.get(java.util.Calendar.MONTH) + 1,
+        today.get(java.util.Calendar.DAY_OF_MONTH)
+    )
+    return "%04d/%02d/%02d".format(Locale.US, jalali.first, jalali.second, jalali.third)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

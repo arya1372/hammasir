@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.icu.util.PersianCalendar
 import androidx.core.app.NotificationCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
@@ -18,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -54,8 +55,9 @@ fun isValidJalaliDate(value: String): Boolean {
         if(p.size!=3) return false
         val y=p[0].toInt(); val m=p[1].toInt(); val d=p[2].toInt()
         if(y !in 1300..1500 || m !in 1..12 || d !in 1..31) return false
-        val c=PersianCalendar().apply { setLenient(false); clear(); set(y,m-1,d,12,0,0) }
-        c.timeInMillis > 0L
+        val converted = jalaliToGregorian(y, m, d)
+        val roundTrip = gregorianToJalali(converted.first, converted.second, converted.third)
+        roundTrip.first == y && roundTrip.second == m && roundTrip.third == d
     } catch (_: Exception) { false }
 }
 data class ReturnAssignment(val date: String, val driver: String, val passenger: String)
@@ -327,6 +329,33 @@ fun jalaliToGregorian(jy:Int,jm:Int,jd:Int):Triple<Int,Int,Int> {
     return Triple(gy,gm+1,gd)
 }
 
+// Gregorian to Jalali conversion, using the same calendar arithmetic as jalaliToGregorian.
+fun gregorianToJalali(gy: Int, gm: Int, gd: Int): Triple<Int, Int, Int> {
+    val target = java.time.LocalDate.of(gy, gm, gd).toEpochDay()
+    var jy = gy - 621
+    while (java.time.LocalDate.of(
+            jalaliToGregorian(jy, 1, 1).first,
+            jalaliToGregorian(jy, 1, 1).second,
+            jalaliToGregorian(jy, 1, 1).third
+        ).toEpochDay() > target) jy--
+    while (true) {
+        val nextYear = jalaliToGregorian(jy + 1, 1, 1)
+        val nextStart = java.time.LocalDate.of(nextYear.first, nextYear.second, nextYear.third).toEpochDay()
+        if (nextStart > target) break
+        jy++
+    }
+    var jm = 1
+    while (jm < 12) {
+        val nextMonth = jalaliToGregorian(jy, jm + 1, 1)
+        val nextStart = java.time.LocalDate.of(nextMonth.first, nextMonth.second, nextMonth.third).toEpochDay()
+        if (nextStart > target) break
+        jm++
+    }
+    val monthStart = jalaliToGregorian(jy, jm, 1)
+    val day = (target - java.time.LocalDate.of(monthStart.first, monthStart.second, monthStart.third).toEpochDay()).toInt() + 1
+    return Triple(jy, jm, day)
+}
+
 data class LunchRecord(val id: Long, val date: String, val route: String, val driver: String, val note: String = "")
 
 fun loadLunchRecords(p: android.content.SharedPreferences): List<LunchRecord> = try {
@@ -401,5 +430,5 @@ fun weekdayOfJalali(value:String):Int {
 @Composable
 fun DriverNameWithCall(name:String, drivers:List<Person>) {
     val context=LocalContext.current;val phone=drivers.firstOrNull{it.name==name}?.phone.orEmpty()
-    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Text(name,fontWeight=FontWeight.SemiBold);if(phone.isNotBlank()) IconButton(onClick={context.startActivity(Intent(Intent.ACTION_DIAL,Uri.parse("tel:${Uri.encode(phone)}")))},modifier=Modifier.size(34.dp)){Icon(androidx.compose.material.icons.Icons.Default.Call,contentDescription="تماس با $name")} }
+    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Text(name,fontWeight=FontWeight.SemiBold);if(phone.isNotBlank()) IconButton(onClick={context.startActivity(Intent(Intent.ACTION_DIAL,Uri.parse("tel:${Uri.encode(phone)}")))},modifier=Modifier.size(34.dp)){Icon(Icons.Filled.Call,contentDescription="تماس با $name")} }
 }
