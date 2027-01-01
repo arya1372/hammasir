@@ -201,10 +201,12 @@ fun scheduleReminder(context: Context, reminder: ReminderItem) {
             val next = Calendar.getInstance().apply { timeInMillis = triggerAt }
             val originalDay=next.get(Calendar.DAY_OF_MONTH)
             do {
-                if (reminder.repeat == "روزانه") add(Calendar.DAY_OF_YEAR, 1)
-                else if (reminder.repeat == "ماهانه") { add(Calendar.MONTH, 1); set(Calendar.DAY_OF_MONTH, minOf(originalDay,getActualMaximum(Calendar.DAY_OF_MONTH))) }
-                else return
-            } while (timeInMillis <= System.currentTimeMillis())
+                if (reminder.repeat == "روزانه") next.add(Calendar.DAY_OF_YEAR, 1)
+                else if (reminder.repeat == "ماهانه") {
+                    next.add(Calendar.MONTH, 1)
+                    next.set(Calendar.DAY_OF_MONTH, minOf(originalDay, next.getActualMaximum(Calendar.DAY_OF_MONTH)))
+                } else return
+            } while (next.timeInMillis <= System.currentTimeMillis())
             triggerAt = next.timeInMillis
         }
         val intent = Intent(context, ReminderAlarmReceiver::class.java)
