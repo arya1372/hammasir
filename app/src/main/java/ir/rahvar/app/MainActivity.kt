@@ -6,11 +6,15 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -20,11 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.io.BufferedReader
+import java.io.InputStreamReader
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,6 +61,30 @@ fun persianToday(): String {
     val prefs= remember { ctx.getSharedPreferences("rahvar_data_v2", Context.MODE_PRIVATE) }
     var tab by remember { mutableStateOf("رهسپار") }
     var moreExpanded by remember { mutableStateOf(false) }
+    var themeMode by remember { mutableStateOf(prefs.getString("ui_theme", "system") ?: "system") }
+    var pendingBackup by remember { mutableStateOf<JSONObject?>(null) }
+    var backupMessage by remember { mutableStateOf("") }
+    val backupCreate = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            runCatching {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(exportPreferences(prefs).toByteArray(Charsets.UTF_8)) }
+                    ?: error("امکان نوشتن فایل وجود ندارد")
+                prefs.edit().putLong("last_backup_at", System.currentTimeMillis()).apply()
+                backupMessage = "فایل پشتیبان با موفقیت ذخیره شد."
+            }.onFailure { backupMessage = "ذخیره پشتیبان ناموفق بود: ${it.message ?: "خطای ناشناخته"}" }
+        }
+    }
+    val backupOpen = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("فایل خوانده نشد")
+                val json = JSONObject(raw)
+                require(json.optString("app") == "hammasir" && json.optInt("schema") == 1 && json.optJSONObject("data") != null) { "فایل پشتیبان هم‌مسیر معتبر نیست." }
+                pendingBackup = json
+            }.onFailure { backupMessage = "فایل پشتیبان قابل بازیابی نیست: ${it.message ?: "ساختار نامعتبر"}" }
+        }
+    }
     var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while(true) { delay(15_000); clockNow=System.currentTimeMillis() } }
     var drivers by remember { mutableStateOf(loadPeople(prefs,"drivers")) }
@@ -74,16 +105,18 @@ fun persianToday(): String {
     fun saveEntries() { val a=JSONArray(); entries.forEach { e->a.put(JSONObject().put("kind",e.kind).put("person",e.person).put("vehicle",e.vehicle).put("detail",e.detail).put("time",e.time).put("date",e.date).put("km",e.km).put("createdAt",e.createdAt).put("durationMinutes",e.durationMinutes)) }; prefs.edit().putString("entries",a.toString()).apply() }
     fun share(text:String, title:String="اشتراک‌گذاری هم‌مسیر") { val i=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text); ctx.startActivity(Intent.createChooser(i,title)) }
     val nav=listOf("رهسپار","چیدمان رفت","چیدمان برگشت","ناهار","بیشتر")
-    val moreItems=listOf("ثبت روزانه","گزارش‌ها","سوابق تغییرات","یادآوری","اطلاعات راننده","اطلاعات مسافر")
-    MaterialTheme(colorScheme=lightColorScheme(primary=androidx.compose.ui.graphics.Color(0xFF12665B),secondary=androidx.compose.ui.graphics.Color(0xFFDB8B35),surface=androidx.compose.ui.graphics.Color(0xFFF7F8FA))) {
+    val moreItems=listOf("ثبت روزانه","گزارش‌ها","رانندگان برتر","یادآوری","اطلاعات راننده","اطلاعات مسافر","پشتیبان‌گیری","تنظیمات")
+    val dark = when(themeMode) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
+    val scheme = if (dark) darkColorScheme(primary=Color(0xFF71D7C1),secondary=Color(0xFFF0B66C),surface=Color(0xFF111A19),background=Color(0xFF0C1312)) else lightColorScheme(primary=Color(0xFF12665B),secondary=Color(0xFFDB8B35),surface=Color(0xFFF7F8FA),background=Color(0xFFF7F8FA))
+    MaterialTheme(colorScheme=scheme) {
         Scaffold(topBar={ TopAppBar(title={Text("هم‌مسیر",fontWeight=FontWeight.Bold)},actions={Text(today,Modifier.padding(end=12.dp),fontWeight=FontWeight.SemiBold)}) },
             bottomBar={ NavigationBar { nav.forEach { label ->
                 val icon=when(label){"رهسپار"->Icons.Default.Dashboard;"چیدمان رفت"->Icons.Default.Route;"چیدمان برگشت"->Icons.Default.SwapHoriz;"ناهار"->Icons.Default.Restaurant;else->Icons.Default.MoreVert }
                 NavigationBarItem(selected=if(label=="بیشتر") tab in moreItems else tab==label,onClick={if(label=="بیشتر")moreExpanded=true else tab=label},icon={
-                    Box { Icon(icon,contentDescription=label); DropdownMenu(expanded=label=="بیشتر"&&moreExpanded,onDismissRequest={moreExpanded=false}) { moreItems.forEach { item -> DropdownMenuItem(text={Text(item)},onClick={tab=item;moreExpanded=false}) } } }
+                    Box { Icon(icon,contentDescription=label); DropdownMenu(expanded=label=="بیشتر"&&moreExpanded,onDismissRequest={moreExpanded=false}) { moreItems.forEach { item -> DropdownMenuItem(leadingIcon={ Icon(when(item){"ثبت روزانه"->Icons.Default.Edit;"گزارش‌ها"->Icons.Default.Assessment;"رانندگان برتر"->Icons.Default.Leaderboard;"یادآوری"->Icons.Default.Notifications;"اطلاعات راننده","اطلاعات مسافر"->Icons.Default.People;"پشتیبان‌گیری"->Icons.Default.Backup;else->Icons.Default.Settings},contentDescription=null) },text={Text(item)},onClick={tab=item;moreExpanded=false}) } } }
                 },label={Text(label, maxLines=1)})
             } } }) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal=14.dp, vertical=10.dp)) {
+            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal=14.dp, vertical=10.dp).then(if (tab in setOf("گزارش‌ها", "رانندگان برتر", "ثبت روزانه")) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
                 when(tab) {
                     "رهسپار" -> {
                         Text("رهسپار امروز",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
@@ -102,7 +135,7 @@ fun persianToday(): String {
                             Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=color.copy(alpha=.07f))) { Column(Modifier.padding(12.dp)) {
                                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                                     Row { Text(d.name,fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleMedium); if(d.phone.isNotBlank()) IconButton(onClick={ctx.startActivity(Intent(Intent.ACTION_DIAL,Uri.parse("tel:${Uri.encode(d.phone)}")))},modifier=Modifier.size(34.dp)){Icon(Icons.Default.Call,"تماس")} }
-                                    AssistChip(onClick={},label={Text((if(status=="داخل سایت")"▣ " else if(status=="مأموریت")"◆ " else if(status=="غایب")"⊘ " else if(status.startsWith("رفت"))"↔ " else "● ")+status)})
+                                    AssistChip(onClick={},leadingIcon={Icon(when(status){"داخل سایت"->Icons.Default.Business;"مأموریت"->Icons.Default.Assignment;"غایب"->Icons.Default.Person;"رفت‌وبرگشت کرمان","رفت‌وبرگشت بردسیر"->Icons.Default.Route;else->Icons.Default.CheckCircle},contentDescription=null)},label={Text(status)})
                                 }
                                 val assigned=effectiveTodayPlans.filter{it.driver==d.name}.flatMap{it.passengers}
                                 if(assigned.isNotEmpty()) Text("مسافران رفت: ${assigned.joinToString("، ")}")
@@ -124,7 +157,6 @@ fun persianToday(): String {
                     "چیدمان برگشت" -> ReturnLayoutScreen(today,dayPlans,weeklyPlans,returnAssignments,drivers){returnAssignments=it;saveReturnAssignments(prefs,it);appendAudit(prefs,"تغییر چیدمان برگشت",today,"تعداد تخصیص‌ها: ${it.count{a->a.date==today}}")}
                     "ناهار" -> LunchScreen(today,drivers,lunchRecords,entries){lunchRecords=it;saveLunchRecords(prefs,it);appendAudit(prefs,"تغییر سوابق ناهار",today,"تعداد سوابق: ${it.size}")}
                     "یادآوری" -> RemindersScreen(reminders,drivers+passengers,{reminders=it;saveReminders(prefs,it);appendAudit(prefs,"تغییر یادآوری","یادآوری‌ها","تعداد: ${it.size}")},ctx)
-                    "سوابق تغییرات" -> AuditScreen(prefs,ctx)
                     "اطلاعات راننده", "اطلاعات مسافر" -> {
                         val isDriver=tab=="اطلاعات راننده"; val list=if(isDriver)drivers else passengers; val key=if(isDriver)"drivers" else "passengers"
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(if(isDriver)"اطلاعات راننده‌ها" else "اطلاعات مسافرها",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold);Button(onClick={editPerson=null;name="";phone="";address="";note="";dialog=key}){Text("افزودن +")}}
@@ -143,8 +175,26 @@ fun persianToday(): String {
                         if(kind=="مأموریت") { OutlinedTextField(missionDate,{missionDate=it},label={Text("تاریخ شمسی (قابل ویرایش؛ سال/ماه/روز)")},modifier=Modifier.fillMaxWidth());Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){Checkbox(outside,{outside=it});Text("مأموریت خارج استان (۲ روز)")};OutlinedTextField(kmText,{kmText=it},label={Text("کیلومتر طی‌شده")},modifier=Modifier.fillMaxWidth()) }
                         OutlinedTextField(detail,{detail=it},label={Text(if(kind=="مأموریت")"مقصد مأموریت" else "توضیحات (اختیاری)")},modifier=Modifier.fillMaxWidth())
                         Button(onClick={val km=if(kind=="مأموریت")parseLocalizedKm(kmText) else 0.0; if(person in drivers.map{it.name}&&(kind!="مأموریت"||(km!=null&&isValidJalaliDate(missionDate)))){val dur=when(kind){"داخل سایت"->15;"رفت‌وبرگشت کرمان"->120;"رفت‌وبرگشت بردسیر"->45;else->if(outside)2880 else 1440};val date=if(kind=="مأموریت")normalizeJalaliDate(missionDate) else today;val eventNow=if(date==today)System.currentTimeMillis() else 0L;val activeDuration=if(date==today)dur else 0;entries=entries+Entry(kind,person,"",detail.trim(),SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date()),date,km?:0.0,eventNow,activeDuration);if(date==today){manualFree=manualFree-person;saveFreeDrivers(prefs,manualFree)};appendAudit(prefs,"ثبت عملیات",person,"$kind • $date • ${if(kind=="مأموریت")"${km} کیلومتر" else "بدون کیلومتر"}");saveEntries();person="";detail="";kmText=""}},enabled=person in drivers.map{it.name}&&(kind!="مأموریت"||(parseLocalizedKm(kmText)!=null&&isValidJalaliDate(missionDate))),modifier=Modifier.fillMaxWidth().padding(top=8.dp)){Text("ثبت")}
-                        Text("ثبت‌های امروز",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=12.dp));LazyColumn { items(entries.filter{it.date==today}.reversed()){e->ListItem(headlineContent={Text("${e.kind} • ${e.person}")},supportingContent={Text("${e.detail} • ${if(e.kind=="مأموریت")"${e.km} کیلومتر" else "بدون کیلومتر"}")})} }
+                        Text("ثبت‌های امروز",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=12.dp));entries.filter{it.date==today}.reversed().forEach{e->ListItem(headlineContent={Text("${e.kind} • ${e.person}")},supportingContent={Text("${e.detail} • ${if(e.kind=="مأموریت")"${e.km} کیلومتر" else "بدون کیلومتر"}")})}
                     }
+                    "رانندگان برتر" -> {
+                        Text("رانندگان برتر",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                        Text("رتبه‌بندی بر اساس مجموع کیلومتر مأموریت؛ از کم به زیاد.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        val ranking=drivers.map { d -> Triple(d.name,entries.filter { it.kind=="مأموریت" && it.person==d.name }.sumOf { it.km },entries.count { it.kind=="مأموریت" && it.person==d.name }) }.sortedBy { it.second }
+                        ranking.forEachIndexed { index, item ->
+                            Card(Modifier.fillMaxWidth().padding(vertical=4.dp),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant)) {
+                                ListItem(headlineContent={Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){Text("${index+1}. ",fontWeight=FontWeight.Bold);DriverNameWithCall(item.first,drivers)}},supportingContent={Text("${item.third} مأموریت ثبت‌شده")},trailingContent={Text("${item.second} کیلومتر",fontWeight=FontWeight.Bold)})
+                            }
+                        }
+                        if(ranking.isEmpty()) Text("هنوز راننده‌ای برای رتبه‌بندی ثبت نشده است.")
+                    }
+                    "پشتیبان‌گیری" -> BackupScreen(
+                        lastBackup = prefs.getLong("last_backup_at", 0L),
+                        message = backupMessage,
+                        onExport = { backupCreate.launch("HamMasir-backup-${persianToday().replace('/','-')}.json") },
+                        onImport = { backupOpen.launch(arrayOf("application/json", "text/*")) }
+                    )
+                    "تنظیمات" -> SettingsScreen(themeMode=themeMode,onThemeChange={ mode -> themeMode=mode; prefs.edit().putString("ui_theme",mode).apply() })
                     "گزارش‌ها" -> {
                         var rankingPeriod by remember { mutableStateOf("ماه جاری") }
                         Text("گزارش و رتبه‌بندی راننده‌ها",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
@@ -193,11 +243,70 @@ fun persianToday(): String {
                 }
             }
         }
+        if (pendingBackup != null) AlertDialog(
+            onDismissRequest={pendingBackup=null},
+            title={Text("بازیابی اطلاعات")},
+            text={Text("با بازیابی این فایل، اطلاعات فعلی هم‌مسیر با اطلاعات داخل فایل جایگزین می‌شود. قبل از ادامه، از اطلاعات فعلی پشتیبان بگیر. ادامه می‌دهی؟")},
+            confirmButton={TextButton(onClick={
+                val ok = runCatching { restorePreferences(prefs, pendingBackup!!); true }.getOrDefault(false)
+                pendingBackup=null
+                if(ok) { backupMessage="بازیابی انجام شد."; (ctx as? ComponentActivity)?.recreate() }
+                else backupMessage="بازیابی ناموفق بود؛ فایل یا ساختار آن معتبر نیست."
+            }){Text("بازیابی اطلاعات")}},
+            dismissButton={TextButton(onClick={pendingBackup=null}){Text("انصراف")}}
+        )
         if(dialog=="drivers"||dialog=="passengers") AlertDialog(onDismissRequest={dialog=""},title={Text(if(dialog=="drivers")"اطلاعات راننده" else "اطلاعات مسافر")},text={Column{OutlinedTextField(name,{name=it},label={Text("نام و نام خانوادگی")});OutlinedTextField(phone,{phone=it},label={Text("شماره تماس")});OutlinedTextField(address,{address=it},label={Text("آدرس")});OutlinedTextField(note,{note=it},label={Text("توضیحات")})}},confirmButton={TextButton(onClick={val key=dialog;val isDriver=key=="drivers";val list=if(isDriver)drivers else passengers;val person=Person(name.trim(),phone.trim(),address.trim(),note.trim());if(person.name.isNotBlank() && list.none{it.name.equals(person.name,true) && it.name!=editPerson?.name}){val updated=if(editPerson==null)list+person else list.map{if(it.name==editPerson!!.name)person else it};if(isDriver)drivers=updated else passengers=updated;savePeople(key,updated);appendAudit(prefs,if(editPerson==null)"افزودن فرد" else "ویرایش فرد",person.name,if(isDriver)"راننده" else "مسافر")};dialog=""}){Text("ذخیره")}},dismissButton={TextButton(onClick={dialog=""}){Text("انصراف")}})
     }
 }
 
-@Composable fun PersonPicker(label:String, people:List<Person>, value:String, onChange:(String)->Unit){var expanded by remember{mutableStateOf(false)};Column{OutlinedTextField(value,onValueChange={onChange(it);expanded=true},label={Text(label)},modifier=Modifier.fillMaxWidth(),singleLine=true);DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){people.filter{it.name.contains(value,true)}.take(8).forEach{DropdownMenuItem(text={Text(it.name)},onClick={onChange(it.name);expanded=false})}}}}
+fun normalizePersonSearch(value: String): String = value.trim().lowercase(Locale.ROOT)
+    .replace('ي', 'ی').replace('ك', 'ک')
+    .replace(Regex("\\s+"), " ")
+
+fun personMatchesQuery(person: Person, query: String): Boolean {
+    val q = normalizePersonSearch(query)
+    if (q.isBlank()) return true
+    return listOf(person.name, person.phone, person.address, person.note)
+        .any { normalizePersonSearch(it).contains(q) }
+}
+
+@Composable
+fun PersonPicker(label: String, people: List<Person>, value: String, onChange: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val matches = remember(people, value) { people.filter { personMatchesQuery(it, value) }.take(12) }
+    Column {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onChange(it); expanded = true },
+            label = { Text(label) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            trailingIcon = {
+                if (value.isNotBlank()) IconButton(onClick = { onChange(""); expanded = true }) {
+                    Icon(Icons.Default.Close, contentDescription = "پاک کردن جست‌وجو")
+                }
+            }
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, properties = PopupProperties(focusable = false)) {
+            if (matches.isEmpty()) {
+                DropdownMenuItem(text = { Text("موردی پیدا نشد") }, enabled = false, onClick = {})
+            } else {
+                matches.forEach { person ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(person.name)
+                                val detail = listOf(person.phone, person.address).filter { it.isNotBlank() }.joinToString(" • ")
+                                if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        },
+                        onClick = { onChange(person.name); expanded = false }
+                    )
+                }
+            }
+        }
+    }
+}
 @Composable fun SmallStat(label:String,value:String,modifier:Modifier=Modifier){Card(modifier){Column(Modifier.padding(12.dp)){Text(value,style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold);Text(label,style=MaterialTheme.typography.bodySmall)}}}
 fun currentEntry(entries:List<Entry>,person:String,date:String)=entries.filter{it.person==person && normalizeJalaliDate(it.date)==normalizeJalaliDate(date) && it.createdAt>0L}.maxByOrNull{it.createdAt}
 fun addEntry(kind:String,person:String,detail:String,date:String,entries:List<Entry>,onDone:(List<Entry>)->Unit){val dur=when(kind){"داخل سایت"->15;"رفت‌وبرگشت کرمان"->120;"رفت‌وبرگشت بردسیر"->45;"غایب"->1440;else->1440};onDone(entries+Entry(kind,person,"",detail,SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date()),date,0.0,System.currentTimeMillis(),dur))}
@@ -210,37 +319,6 @@ fun loadAudit(p:android.content.SharedPreferences):List<AuditEvent> = try {
     val a=JSONArray(p.getString("audit_events","[]"))
     (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { AuditEvent(it.optLong("at"),it.optString("action"),it.optString("subject"),it.optString("detail")) } }.reversed()
 } catch (_:Exception) { emptyList() }
-
-@Composable
-fun AuditScreen(prefs:android.content.SharedPreferences, context:Context) {
-    val events=remember(prefs.getString("audit_events","[]")) { loadAudit(prefs) }
-    Column(Modifier.fillMaxSize()) {
-        Text("سوابق تغییرات",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-        Text("آخرین ۵۰۰ رویداد ثبت‌شده در همین گوشی",style=MaterialTheme.typography.bodySmall)
-        Button(onClick={
-            val content=buildString {
-                append("سوابق تغییرات هم‌مسیر\n")
-                events.forEach { e -> append("${SimpleDateFormat("yyyy/MM/dd HH:mm:ss",Locale.getDefault()).format(Date(e.at))} • ${e.action} • ${e.subject} • ${e.detail}\n") }
-            }
-            val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,content)
-            appendAudit(prefs,"اشتراک سوابق تغییرات","سوابق تغییرات","متن")
-            context.startActivity(Intent.createChooser(intent,"اشتراک سوابق تغییرات"))
-        },modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)) { Text("اشتراک سوابق تغییرات") }
-        if(events.isEmpty()) Text("هنوز رویدادی ثبت نشده است.")
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            items(events) { e ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(e.action,fontWeight=FontWeight.Bold)
-                        Text(e.subject)
-                        if(e.detail.isNotBlank()) Text(e.detail,style=MaterialTheme.typography.bodySmall)
-                        Text(SimpleDateFormat("yyyy/MM/dd  HH:mm:ss",Locale.getDefault()).format(Date(e.at)),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    }
-}
 
 fun appendAudit(p:android.content.SharedPreferences, action:String, subject:String, detail:String) {
     val old=try { JSONArray(p.getString("audit_events","[]")) } catch (_:Exception) { JSONArray() }
@@ -256,3 +334,82 @@ fun loadFreeDrivers(p:android.content.SharedPreferences):Set<String> = try { val
 fun saveFreeDrivers(p:android.content.SharedPreferences,names:Set<String>){p.edit().putString("manual_free_drivers",JSONArray(names.toList()).toString()).apply()}
 fun normalizeJalaliDate(value:String):String { val digits=value.trim().map{when(it){in '۰'..'۹'->'0'+(it-'۰');in '٠'..'٩'->'0'+(it-'٠');else->it}}.joinToString("").replace('-', '/').replace('.', '/');val p=digits.split('/');return if(p.size==3) "%04d/%02d/%02d".format(Locale.US,p[0].toIntOrNull()?:0,p[1].toIntOrNull()?:0,p[2].toIntOrNull()?:0) else digits }
 fun parseLocalizedKm(value:String):Double? { val normalized=value.trim().map{when(it){in '۰'..'۹'->'0'+(it-'۰');in '٠'..'٩'->'0'+(it-'٠');'٫'->'.';'٬'->',';else->it}}.joinToString("").replace(",","").replace(" ","");return normalized.toDoubleOrNull()?.takeIf{it.isFinite() && it>=0} }
+
+
+fun exportPreferences(prefs: android.content.SharedPreferences): String {
+    val data = JSONObject()
+    prefs.all.forEach { (key, value) ->
+        val wrapped = JSONObject()
+        when (value) {
+            is String -> wrapped.put("type", "string").put("value", value)
+            is Boolean -> wrapped.put("type", "boolean").put("value", value)
+            is Int -> wrapped.put("type", "int").put("value", value)
+            is Long -> wrapped.put("type", "long").put("value", value)
+            is Float -> wrapped.put("type", "float").put("value", value.toDouble())
+            is Set<*> -> wrapped.put("type", "string_set").put("value", JSONArray(value.filterIsInstance<String>()))
+            else -> wrapped.put("type", "string").put("value", value?.toString() ?: "")
+        }
+        data.put(key, wrapped)
+    }
+    return JSONObject().put("app", "hammasir").put("schema", 1).put("createdAt", System.currentTimeMillis()).put("data", data).toString(2)
+}
+
+fun restorePreferences(prefs: android.content.SharedPreferences, backup: JSONObject) {
+    require(backup.optString("app") == "hammasir" && backup.optInt("schema") == 1)
+    val data = backup.getJSONObject("data")
+    require(data.length() > 0) { "فایل پشتیبان خالی است" }
+    val editor = prefs.edit().clear()
+    val keys = data.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        val item = data.optJSONObject(key) ?: continue
+        when (item.optString("type")) {
+            "string" -> editor.putString(key, item.optString("value"))
+            "boolean" -> editor.putBoolean(key, item.optBoolean("value"))
+            "int" -> editor.putInt(key, item.optInt("value"))
+            "long" -> editor.putLong(key, item.optLong("value"))
+            "float" -> editor.putFloat(key, item.optDouble("value").toFloat())
+            "string_set" -> { val a=item.optJSONArray("value") ?: JSONArray(); editor.putStringSet(key,(0 until a.length()).map{a.optString(it)}.toSet()) }
+        }
+    }
+    check(editor.commit()) { "ذخیره اطلاعات بازیابی‌شده ناموفق بود" }
+}
+
+@Composable
+fun BackupScreen(lastBackup: Long, message: String, onExport: () -> Unit, onImport: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text("پشتیبان‌گیری و بازیابی",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.Security,contentDescription=null,tint=MaterialTheme.colorScheme.primary)
+            Text("حفاظت از اطلاعات هم‌مسیر",fontWeight=FontWeight.Bold)
+            Text("اطلاعات رانندگان، مسافران، چیدمان‌ها، مأموریت‌ها، ناهار، یادآوری‌ها و تنظیمات در فایل پشتیبان قرار می‌گیرند.",style=MaterialTheme.typography.bodyMedium)
+            Text(if(lastBackup>0) "آخرین پشتیبان‌گیری: ${SimpleDateFormat("yyyy/MM/dd - HH:mm",Locale.getDefault()).format(Date(lastBackup))}" else "هنوز پشتیبان‌گیری انجام نشده است.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        } }
+        Button(onClick=onExport,modifier=Modifier.fillMaxWidth()) { Icon(Icons.Default.FileDownload,null);Spacer(Modifier.width(8.dp));Text("ذخیره فایل پشتیبان روی گوشی") }
+        OutlinedButton(onClick=onImport,modifier=Modifier.fillMaxWidth()) { Icon(Icons.Default.Restore,null);Spacer(Modifier.width(8.dp));Text("بازیابی از فایل پشتیبان") }
+        Text("برای انتقال به کامپیوتر، فایل JSON ذخیره‌شده را با کابل USB، بلوتوث یا فضای ابری به کامپیوتر منتقل کن. برای بازیابی در گوشی دیگر، همان فایل را انتخاب کن.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(message.isNotBlank()) Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)) { Text(message,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.onSecondaryContainer) }
+        Text("توجه: بازیابی، اطلاعات فعلی را جایگزین می‌کند. قبل از بازیابی از اطلاعات فعلی نیز فایل پشتیبان بگیر.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+fun SettingsScreen(themeMode: String, onThemeChange: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text("تنظیمات",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
+            Text("ظاهر برنامه",fontWeight=FontWeight.Bold)
+            Text("می‌توانی حالت نمایش را مستقل از تنظیمات گوشی انتخاب کنی.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            listOf("system" to "پیروی از ظاهر گوشی","light" to "روشن","dark" to "تاریک").forEach { (value,label) ->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton(selected=themeMode==value,onClick={onThemeChange(value)})
+                    Text(label,Modifier.weight(1f),fontWeight=if(themeMode==value) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        } }
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
+            Text("درباره هم‌مسیر",fontWeight=FontWeight.Bold)
+            Text("نسخه ۱.۹.۰ • مدیریت سرویس، مأموریت و هماهنگی رفت‌وبرگشت",style=MaterialTheme.typography.bodyMedium)
+        } }
+    }
+}

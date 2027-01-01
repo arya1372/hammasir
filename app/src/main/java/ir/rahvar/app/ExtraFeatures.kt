@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -75,56 +76,87 @@ fun saveReminders(p: android.content.SharedPreferences, list: List<ReminderItem>
 @Composable
 fun MorningLayoutScreen(date: String, drivers: List<Person>, passengers: List<Person>, plans: List<DayPlan>, weeklyPlans: List<WeeklyPlan>, onSave: (List<DayPlan>) -> Unit, onSaveWeekly: (List<WeeklyPlan>) -> Unit) {
     var chosenDate by remember(date) { mutableStateOf(date) }
-    var driver by remember(date) { mutableStateOf("") }
-    var passengerText by remember(date) { mutableStateOf("") }
-    var passengerCandidate by remember(date) { mutableStateOf("") }
+    var driver by remember(chosenDate) { mutableStateOf("") }
+    var passengerCandidate by remember(chosenDate) { mutableStateOf("") }
+    var manualPassengerName by remember(chosenDate) { mutableStateOf("") }
+    var passengerNames by remember(chosenDate) { mutableStateOf(emptyList<String>()) }
     var weeklyDay by remember(date) { mutableIntStateOf(0) }
-    var weeklyDriver by remember(date) { mutableStateOf("") }
-    var weeklyPassengerText by remember(date) { mutableStateOf("") }; var weeklyPassengerCandidate by remember(date) { mutableStateOf("") }
+    var weeklyDriver by remember(weeklyDay) { mutableStateOf("") }
+    var weeklyPassengerCandidate by remember(weeklyDay) { mutableStateOf("") }
+    var weeklyPassengerNames by remember(weeklyDay) { mutableStateOf(emptyList<String>()) }
     val weekdayNames = listOf("شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه")
     val normalizedDate = normalizeJalaliDate(chosenDate)
     val isRegularWeekday = persianWeekdayIndex(normalizedDate) in 0..4
-    val todayPlans = plans.filter { it.date == normalizedDate }.ifEmpty { val idx=persianWeekdayIndex(normalizedDate); if(idx in 0..4) weeklyPlans.filter{it.weekday==idx}.map{DayPlan(normalizedDate,it.driver,it.passengers)} else emptyList() }
-    Column(Modifier.fillMaxSize()) {
+    val todayPlans = plans.filter { it.date == normalizedDate }.ifEmpty {
+        val idx=persianWeekdayIndex(normalizedDate)
+        if(idx in 0..4) weeklyPlans.filter{it.weekday==idx}.map{DayPlan(normalizedDate,it.driver,it.passengers)} else emptyList()
+    }
+    fun addName(current: List<String>, candidate: String): List<String> =
+        if(candidate in passengers.map{it.name} && candidate !in current && current.size < 3) current + candidate else current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Text("چیدمان رفت", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Bold)
-        OutlinedTextField(chosenDate,{chosenDate=it},label={Text("تاریخ شمسی (سال/ماه/روز)")},modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(chosenDate,{chosenDate=it},label={Text("تاریخ شمسی (سال/ماه/روز)")},modifier=Modifier.fillMaxWidth(),singleLine=true)
         Text("برنامه هفتگی ثابت شنبه تا چهارشنبه",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=8.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             weekdayNames.forEachIndexed { index, label -> FilterChip(selected=weeklyDay==index,onClick={weeklyDay=index},label={Text(label)}) }
         }
         PersonPicker("راننده برنامه هفتگی",drivers,weeklyDriver,{weeklyDriver=it})
-        PersonPicker("افزودن مسافر به برنامه هفتگی",passengers,weeklyPassengerCandidate,{weeklyPassengerCandidate=it})
-        OutlinedButton(onClick={if(weeklyPassengerCandidate.isNotBlank()){weeklyPassengerText=listOf(weeklyPassengerText,weeklyPassengerCandidate).filter{it.isNotBlank()}.joinToString("، ");weeklyPassengerCandidate=""}},enabled=weeklyPassengerCandidate in passengers.map{it.name},modifier=Modifier.fillMaxWidth()){Text("افزودن مسافر انتخاب‌شده")}
-        OutlinedTextField(weeklyPassengerText,{weeklyPassengerText=it},label={Text("مسافران ثابت این روز؛ جداشده با ویرگول")},modifier=Modifier.fillMaxWidth())
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            Button(onClick={val names=weeklyPassengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct();if(weeklyDriver in drivers.map{it.name}&&names.isNotEmpty()&&names.size<=3&&names.all{n->passengers.any{it.name==n}}){val clean=weeklyPlans.filterNot{it.weekday==weeklyDay&&(it.driver==weeklyDriver||it.passengers.any{n->n in names})};onSaveWeekly(clean+WeeklyPlan(weeklyDay,weeklyDriver.trim(),names));weeklyDriver="";weeklyPassengerText=""}},enabled=weeklyDriver in drivers.map{it.name}&&weeklyPassengerText.isNotBlank()&&weeklyPassengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct().size<=3&&weeklyPassengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.all{n->passengers.any{it.name==n}}) { Text("ذخیره الگوی هفتگی") }
-            OutlinedButton(onClick={val idx=persianWeekdayIndex(normalizedDate);if(idx in 0..4){val templates=weeklyPlans.filter{it.weekday==idx};if(templates.isNotEmpty())onSave(plans.filterNot{it.date==normalizedDate}+templates.map{DayPlan(normalizedDate,it.driver,it.passengers)})}},enabled=isValidJalaliDate(chosenDate)&&persianWeekdayIndex(normalizedDate) in 0..4) { Text("اعمال الگو به این تاریخ") }
+        PersonPicker("جست‌وجوی مسافر برای برنامه هفتگی",passengers,weeklyPassengerCandidate,{weeklyPassengerCandidate=it})
+        OutlinedButton(onClick={weeklyPassengerNames=addName(weeklyPassengerNames,weeklyPassengerCandidate);weeklyPassengerCandidate=""},enabled=weeklyPassengerCandidate in passengers.map{it.name} && weeklyPassengerCandidate !in weeklyPassengerNames && weeklyPassengerNames.size<3,modifier=Modifier.fillMaxWidth()) { Text("افزودن مسافر انتخاب‌شده") }
+        if(weeklyPassengerNames.isNotEmpty()) {
+            Text("مسافران انتخاب‌شده (${weeklyPassengerNames.size}/۳)",style=MaterialTheme.typography.labelLarge)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                weeklyPassengerNames.forEach { n -> FilterChip(selected=true,onClick={weeklyPassengerNames=weeklyPassengerNames-n},label={Text(n)},trailingIcon={Icon(Icons.Default.Close,contentDescription="حذف $n")}) }
+            }
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.fillMaxWidth()) {
+            Button(onClick={
+                if(weeklyDriver in drivers.map{it.name} && weeklyPassengerNames.isNotEmpty()) {
+                    val clean=weeklyPlans.filterNot{it.weekday==weeklyDay && (it.driver==weeklyDriver || it.passengers.any{n->n in weeklyPassengerNames})}
+                    onSaveWeekly(clean+WeeklyPlan(weeklyDay,weeklyDriver.trim(),weeklyPassengerNames))
+                    weeklyDriver="";weeklyPassengerNames=emptyList();weeklyPassengerCandidate=""
+                }
+            },enabled=weeklyDriver in drivers.map{it.name}&&weeklyPassengerNames.isNotEmpty(),modifier=Modifier.weight(1f)) { Text("ذخیره الگوی هفتگی") }
+            OutlinedButton(onClick={val idx=persianWeekdayIndex(normalizedDate);if(idx in 0..4){val templates=weeklyPlans.filter{it.weekday==idx};if(templates.isNotEmpty())onSave(plans.filterNot{it.date==normalizedDate}+templates.map{DayPlan(normalizedDate,it.driver,it.passengers)})}},enabled=isValidJalaliDate(chosenDate)&&persianWeekdayIndex(normalizedDate) in 0..4,modifier=Modifier.weight(1f)) { Text("اعمال الگو") }
         }
         val selectedTemplates=weeklyPlans.filter{it.weekday==weeklyDay}
-        if(selectedTemplates.isNotEmpty()) selectedTemplates.forEach { t -> ListItem(headlineContent={DriverNameWithCall(t.driver,drivers)},supportingContent={Text(t.passengers.joinToString("، "))},trailingContent={Row{TextButton(onClick={weeklyDriver=t.driver;weeklyPassengerText=t.passengers.joinToString("، ")}){Text("ویرایش")};TextButton(onClick={onSaveWeekly(weeklyPlans-t)}){Text("حذف")}}}) }
-        Text("پنجشنبه و جمعه: برنامه دستی مستقل برای هر تاریخ.",style=MaterialTheme.typography.bodySmall)
+        if(selectedTemplates.isNotEmpty()) selectedTemplates.forEach { t ->
+            Card(Modifier.fillMaxWidth()) { ListItem(headlineContent={DriverNameWithCall(t.driver,drivers)},supportingContent={Text(t.passengers.joinToString("، "))},trailingContent={Row{TextButton(onClick={weeklyDriver=t.driver;weeklyPassengerNames=t.passengers}){Text("ویرایش")};TextButton(onClick={onSaveWeekly(weeklyPlans-t)}){Text("حذف")}}}) }
+        }
+        HorizontalDivider()
+        Text("چیدمان دستی روز انتخاب‌شده",fontWeight=FontWeight.Bold)
+        Text("پنجشنبه و جمعه مستقل از الگوی هفتگی هستند. برای هر راننده حداکثر سه مسافر انتخاب کن.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         PersonPicker("جست‌وجوی راننده",drivers,driver,{driver=it})
-        PersonPicker("افزودن مسافر از فهرست",passengers,passengerCandidate,{passengerCandidate=it})
-        OutlinedButton(onClick={if(passengerCandidate.isNotBlank()){passengerText=listOf(passengerText,passengerCandidate).filter{it.isNotBlank()}.joinToString("، ");passengerCandidate=""}},enabled=passengerCandidate.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("افزودن مسافر انتخاب‌شده")}
-        OutlinedTextField(passengerText,{passengerText=it},label={Text("نام مسافران؛ با ویرگول جدا کن")},modifier=Modifier.fillMaxWidth(),minLines=2)
-        Text("ظرفیت پیشنهادی هر راننده ۳ نفر است؛ یک یا دو نفر هم مجاز است.",style=MaterialTheme.typography.bodySmall)
-        Text("پیشنهاد خودکار از تطابق متن آدرس راننده و مسافر برای اولویت‌بندی استفاده می‌کند؛ مسیریابی نقشه‌ای/محاسبه فاصله جغرافیایی نیست.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Button(onClick={
-            val names=passengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct()
-            if(driver in drivers.map{it.name} && names.isNotEmpty() && names.size<=3 && (!isRegularWeekday || names.all{n->passengers.any{it.name==n}})) {
-                val clean=plans.filterNot{it.date==normalizedDate && (it.driver==driver || it.passengers.any{n->n in names})}
-                onSave(clean+DayPlan(normalizedDate,driver.trim(),names)); driver=""; passengerText=""
+        PersonPicker("جست‌وجوی مسافر",passengers,passengerCandidate,{passengerCandidate=it})
+        OutlinedButton(onClick={passengerNames=addName(passengerNames,passengerCandidate);passengerCandidate=""},enabled=passengerCandidate in passengers.map{it.name}&&passengerCandidate !in passengerNames&&passengerNames.size<3,modifier=Modifier.fillMaxWidth()){Text("افزودن مسافر انتخاب‌شده")}
+        if(!isRegularWeekday) {
+            OutlinedTextField(manualPassengerName,{manualPassengerName=it},label={Text("نام آزاد برای پنجشنبه/جمعه")},modifier=Modifier.fillMaxWidth(),singleLine=true)
+            OutlinedButton(onClick={val n=manualPassengerName.trim();if(n.isNotBlank()&&n !in passengerNames&&passengerNames.size<3)passengerNames=passengerNames+n;manualPassengerName=""},enabled=manualPassengerName.isNotBlank()&&manualPassengerName.trim() !in passengerNames&&passengerNames.size<3,modifier=Modifier.fillMaxWidth()){Text("افزودن نام دستی")}
+        }
+        if(passengerNames.isNotEmpty()) {
+            Text("مسافران انتخاب‌شده (${passengerNames.size}/۳)",style=MaterialTheme.typography.labelLarge)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                passengerNames.forEach { n -> FilterChip(selected=true,onClick={passengerNames=passengerNames-n},label={Text(n)},trailingIcon={Icon(Icons.Default.Close,contentDescription="حذف $n")}) }
             }
-        },enabled=driver in drivers.map{it.name}&&passengerText.isNotBlank()&&passengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.distinct().size<=3&&isValidJalaliDate(chosenDate)&&(!isRegularWeekday||passengerText.split(',', '،','\n').map{it.trim()}.filter{it.isNotBlank()}.all{n->passengers.any{it.name==n}}),modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)) { Text("ذخیره چیدمان این روز") }
+        }
+        Text("پیشنهاد خودکار بر اساس تطابق آدرس و ظرفیت سه‌نفره انجام می‌شود؛ تصمیم نهایی و اصلاح دستی با مدیر است.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(onClick={
+            if(driver in drivers.map{it.name} && passengerNames.isNotEmpty() && isValidJalaliDate(chosenDate) && (!isRegularWeekday || passengerNames.all{n->passengers.any{it.name==n}})) {
+                val clean=plans.filterNot{it.date==normalizedDate && (it.driver==driver || it.passengers.any{n->n in passengerNames})}
+                onSave(clean+DayPlan(normalizedDate,driver.trim(),passengerNames)); driver="";passengerNames=emptyList();passengerCandidate=""
+            }
+        },enabled=driver in drivers.map{it.name}&&passengerNames.isNotEmpty()&&isValidJalaliDate(chosenDate),modifier=Modifier.fillMaxWidth().padding(vertical=4.dp)) { Text("ذخیره چیدمان این روز") }
         OutlinedButton(onClick={
             val suggestions=suggestMorningPlans(normalizedDate,drivers,passengers)
             if(suggestions.isNotEmpty() && suggestions.sumOf{it.passengers.size}==passengers.map{it.name}.distinct().size) onSave(plans.filterNot{it.date==normalizedDate}+suggestions)
-        },enabled=drivers.isNotEmpty()&&passengers.isNotEmpty()&&passengers.size<=drivers.size*3&&isValidJalaliDate(chosenDate),modifier=Modifier.fillMaxWidth()) { Text("پیشنهاد چینش خودکار (ظرفیت ۳ نفر؛ اولویت تطابق آدرس)") }
-        Text("چینش ذخیره‌شده",fontWeight=FontWeight.Bold)
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)) { items(todayPlans) { p -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) {
-            DriverNameWithCall(p.driver,drivers); Text("${p.passengers.size} مسافر • ${p.passengers.joinToString("، ")}")
-            Row { TextButton(onClick={driver=p.driver;passengerText=p.passengers.joinToString("، ")}){Text("ویرایش")};TextButton(onClick={onSave(plans-p)}){Text("حذف")}}
-        } } } }
+        },enabled=drivers.isNotEmpty()&&passengers.isNotEmpty()&&passengers.size<=drivers.size*3&&isValidJalaliDate(chosenDate),modifier=Modifier.fillMaxWidth()) { Text("پیشنهاد چینش خودکار") }
+        Text("چینش ذخیره‌شده",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=8.dp))
+        if(todayPlans.isEmpty()) Text("برای این تاریخ هنوز چیدمانی ثبت نشده است.",style=MaterialTheme.typography.bodySmall)
+        todayPlans.forEach { p -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) {
+            DriverNameWithCall(p.driver,drivers)
+            Text("${p.passengers.size} مسافر • ${p.passengers.joinToString("، ")}")
+            Row { TextButton(onClick={driver=p.driver;passengerNames=p.passengers}){Text("ویرایش")};TextButton(onClick={onSave(plans-p)}){Text("حذف")}}
+        } } }
     }
 }
 
@@ -177,7 +209,7 @@ fun ReturnLayoutScreen(date: String, plans: List<DayPlan>, weeklyPlans: List<Wee
 fun RemindersScreen(reminders: List<ReminderItem>, people: List<Person>, onSave: (List<ReminderItem>) -> Unit, context: Context) {
     var date by remember { mutableStateOf(persianToday()) }
     var time by remember { mutableStateOf("15:00") }; var title by remember { mutableStateOf("") }; var person by remember { mutableStateOf("") }; var destination by remember { mutableStateOf("") }; var repeat by remember { mutableStateOf("بدون تکرار") }; var editId by remember { mutableStateOf<Long?>(null) }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text("یادآوری",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
         Text("تاریخ را به‌شکل سال/ماه/روز وارد کن.",style=MaterialTheme.typography.bodySmall)
         OutlinedTextField(date,{date=it},label={Text("تاریخ شمسی")},modifier=Modifier.fillMaxWidth())
@@ -188,7 +220,18 @@ fun RemindersScreen(reminders: List<ReminderItem>, people: List<Person>, onSave:
         Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) { listOf("بدون تکرار","روزانه","ماهانه").forEach { FilterChip(selected=repeat==it,onClick={repeat=it},label={Text(it)}) } }
         Button(onClick={ val id=editId ?: System.currentTimeMillis(); val item=ReminderItem(id,date.trim(),time.trim(),title.trim(),person.trim(),destination.trim(),repeat,false); if(item.title.isNotBlank() && (item.person.isBlank() || people.any{it.name==item.person}) && parseReminderDateTime(item.date, item.time) != null){ cancelReminder(context,id); onSave(if(editId==null) reminders+item else reminders.map{if(it.id==id)item else it}); appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),if(editId==null)"ثبت یادآوری" else "ویرایش یادآوری",item.title,"${item.date} ${item.time}"); scheduleReminder(context,item); editId=null; title="";person="";destination="" } },modifier=Modifier.fillMaxWidth()) { Text(if(editId==null) "ذخیره یادآوری و تنظیم آلارم" else "ذخیره تغییرات") }
         Text("یادآوری‌های ثبت‌شده",fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp))
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(5.dp)) { items(reminders.sortedWith(compareBy<ReminderItem>{it.done}.thenBy{it.date}.thenBy{it.time})) { r -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) { Text(r.title,fontWeight=FontWeight.Bold); Text("${r.date} • ${r.time} • ${r.repeat}"); if(r.person.isNotBlank()) Text("شخص: ${r.person}"); if(r.destination.isNotBlank()) Text("مقصد: ${r.destination}"); Row { TextButton(onClick={date=r.date;time=r.time;title=r.title;person=r.person;destination=r.destination;repeat=r.repeat;editId=r.id}){Text("ویرایش")}; TextButton(onClick={val updated=r.copy(done=!r.done);onSave(reminders.map{if(it.id==r.id)updated else it});if(updated.done)cancelReminder(context,r.id) else scheduleReminder(context,updated);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"تغییر یادآوری",r.title,if(updated.done)"انجام شد" else "فعال شد")}){Text(if(r.done) "بازگرداندن" else "انجام شد")}; TextButton(onClick={cancelReminder(context,r.id);onSave(reminders.filterNot{it.id==r.id});appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"حذف یادآوری",r.title,"حذف شد");if(editId==r.id)editId=null}){Text("حذف")} } } } } }
+        reminders.sortedWith(compareBy<ReminderItem>{it.done}.thenBy{it.date}.thenBy{it.time}).forEach { r ->
+            Card(Modifier.fillMaxWidth().padding(vertical=3.dp)) { Column(Modifier.padding(10.dp)) {
+                Text(r.title,fontWeight=FontWeight.Bold); Text("${r.date} • ${r.time} • ${r.repeat}")
+                if(r.person.isNotBlank()) Text("شخص: ${r.person}")
+                if(r.destination.isNotBlank()) Text("مقصد: ${r.destination}")
+                Row {
+                    TextButton(onClick={date=r.date;time=r.time;title=r.title;person=r.person;destination=r.destination;repeat=r.repeat;editId=r.id}){Text("ویرایش")}
+                    TextButton(onClick={val updated=r.copy(done=!r.done);onSave(reminders.map{if(it.id==r.id)updated else it});if(updated.done)cancelReminder(context,r.id) else scheduleReminder(context,updated);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"تغییر یادآوری",r.title,if(updated.done)"انجام شد" else "فعال شد")}){Text(if(r.done) "بازگرداندن" else "انجام شد")}
+                    TextButton(onClick={cancelReminder(context,r.id);onSave(reminders.filterNot{it.id==r.id});appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"حذف یادآوری",r.title,"حذف شد");if(editId==r.id)editId=null}){Text("حذف")}
+                }
+            } }
+        }
     }
 }
 
@@ -374,8 +417,8 @@ fun saveLunchRecords(p: android.content.SharedPreferences, list: List<LunchRecor
 fun LunchScreen(date: String, drivers: List<Person>, records: List<LunchRecord>, entries: List<Entry>, onSave: (List<LunchRecord>) -> Unit) {
     val context=LocalContext.current
     val routes=listOf("ناهار اداری","ناهار مشیز","ناهار بردسیر")
-    var selectedRoute by remember{mutableStateOf(routes.first())};var selectedDriver by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var range by remember{mutableStateOf("هفته")}
-    val todayRecords=records.filter{it.date==date};val sentToday=todayRecords.map{it.driver}.toSet()
+    var selectedRoute by remember{mutableStateOf(routes.first())};var selectedDriver by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var range by remember{mutableStateOf("هفته")};var editingRecordId by remember{mutableStateOf<Long?>(null)}
+    val todayRecords=records.filter{it.date==date};val sentToday=todayRecords.filter{it.id!=editingRecordId}.map{it.driver}.toSet()
     val month=date.take(7);val monthRecords=records.filter{it.date.startsWith(month)}
     val todayWeekday=weekdayOfJalali(date)
     val now=System.currentTimeMillis()
@@ -385,7 +428,7 @@ fun LunchScreen(date: String, drivers: List<Person>, records: List<LunchRecord>,
         compareBy<Person>{p->records.count{it.driver==p.name&&it.route==selectedRoute&&jalaliDateEpoch(it.date)==previousSameWeekday}}
             .thenBy{p->monthRecords.count{it.driver==p.name&&it.route==selectedRoute}}
             .thenBy{p->records.count{it.driver==p.name&&it.route==selectedRoute}})
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text("برنامه ناهار",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
         Text("تاریخ شمسی: $date",style=MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){routes.forEach{r->FilterChip(selected=selectedRoute==r,onClick={selectedRoute=r;selectedDriver=""},label={Text(r)})}}
@@ -394,7 +437,14 @@ fun LunchScreen(date: String, drivers: List<Person>, records: List<LunchRecord>,
         if(recommended.isNotEmpty())Text("پیشنهاد اول: ${recommended.first().name} • مجموع اعزام‌های ثبت‌شده: ${records.count{it.driver==recommended.first().name&&it.route==selectedRoute}}",style=MaterialTheme.typography.bodySmall)
         PersonPicker("جست‌وجو یا انتخاب راننده",drivers,selectedDriver,{selectedDriver=it})
         OutlinedTextField(note,{note=it},label={Text("توضیحات (اختیاری)")},modifier=Modifier.fillMaxWidth())
-        Button(onClick={if(drivers.any{it.name==selectedDriver}&&selectedDriver !in sentToday){onSave(records+LunchRecord(System.currentTimeMillis(),date,selectedRoute,selectedDriver,note.trim()));appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"ثبت ناهار",selectedDriver,"$selectedRoute • $date");selectedDriver="";note=""}},enabled=drivers.any{it.name==selectedDriver}&&selectedDriver !in sentToday,modifier=Modifier.fillMaxWidth().padding(top=5.dp)){Text("ثبت اعزام ناهار")}
+        Button(onClick={
+            if(drivers.any{it.name==selectedDriver}&&selectedDriver !in sentToday){
+                val updatedRecord=LunchRecord(editingRecordId ?: System.currentTimeMillis(),date,selectedRoute,selectedDriver,note.trim())
+                val updated=if(editingRecordId==null) records+updatedRecord else records.map{if(it.id==editingRecordId)updatedRecord else it}
+                onSave(updated);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),if(editingRecordId==null)"ثبت ناهار" else "ویرایش ناهار",selectedDriver,"$selectedRoute • $date")
+                selectedDriver="";note="";editingRecordId=null
+            }
+        },enabled=drivers.any{it.name==selectedDriver}&&selectedDriver !in sentToday,modifier=Modifier.fillMaxWidth().padding(top=5.dp)){Text(if(editingRecordId==null)"ثبت اعزام ناهار" else "ذخیره ویرایش ناهار")}
         Button(onClick={val text=buildString{append("سوابق ناهار • $date\n");routes.forEach{route->append("\n$route\n");records.filter{it.route==route}.sortedByDescending{it.date}.forEach{append("${it.date} • ${it.driver}\n")}}};val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"اشتراک سوابق ناهار",date,"متن");context.startActivity(Intent.createChooser(intent,"اشتراک سوابق ناهار"))},modifier=Modifier.fillMaxWidth()){Text("اشتراک سوابق ناهار")}
         Button(onClick={
             val rows=mutableListOf(listOf("تاریخ شمسی","مسیر ناهار","راننده","توضیحات"))
@@ -406,9 +456,14 @@ fun LunchScreen(date: String, drivers: List<Person>, records: List<LunchRecord>,
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.padding(vertical=6.dp)){listOf("هفته","ماه").forEach{FilterChip(selected=range==it,onClick={range=it},label={Text("سابقه $it")})}}
         val history=if(range=="ماه") monthRecords else records.filter { jalaliDateEpoch(it.date) in (jalaliDateEpoch(date)-6L*86400000L)..jalaliDateEpoch(date) }
         Text("سوابق ${range}انه (همه مسیرها)",fontWeight=FontWeight.Bold)
-        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
-            items(history.sortedByDescending{it.date}){r->ListItem(headlineContent={DriverNameWithCall(r.driver,drivers)},supportingContent={Text("${r.route} • ${r.date}")},trailingContent={TextButton(onClick={onSave(records-r);appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"حذف سابقه ناهار",r.driver,"${r.route} • ${r.date}")}){Text("حذف")}})}
-        }
+        history.sortedByDescending{it.date}.forEach { r -> ListItem(
+            headlineContent={DriverNameWithCall(r.driver,drivers)},
+            supportingContent={Text("${r.route} • ${r.date}${if(r.note.isNotBlank())" • ${r.note}" else ""}")},
+            trailingContent={Row {
+                TextButton(onClick={selectedRoute=r.route;selectedDriver=r.driver;note=r.note;editingRecordId=r.id}){Text("ویرایش")}
+                TextButton(onClick={onSave(records-r);if(editingRecordId==r.id){editingRecordId=null;selectedDriver="";note=""};appendAudit(context.getSharedPreferences("rahvar_data_v2",Context.MODE_PRIVATE),"حذف سابقه ناهار",r.driver,"${r.route} • ${r.date}")}){Text("حذف")}
+            }}
+        ) }
     }
 }
 
